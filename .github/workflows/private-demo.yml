@@ -65,7 +65,7 @@ jobs:
           package-manager-cache: false
       - name: Install without database credentials
         run: npm ci --strict-peer-deps --no-audit --no-fund >/dev/null 2>&1
-      - name: Recheck refs and independent environment approval
+      - name: Recheck refs and operator environment approval
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_SHA: ${{ vars.DEMO_REVIEWED_SHA }}

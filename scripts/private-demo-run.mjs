@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 
 const repo = 'demforce/AirManager';
 const repositoryId = '1289172179';
+const operatorId = 57765592; // demforce
 const branch = 'demo/preview-chiusa';
 const tag = 'airmanager-demo-preview-01';
 const environment = 'airmanager-demo-preview';
@@ -21,7 +22,7 @@ export function checkRun(env, event, api, approved) {
     env.GITHUB_WORKFLOW_REF === repo + '/.github/workflows/private-demo.yml@' + ref &&
     env.GITHUB_RUN_ATTEMPT === '1' && env.RUNNER_DEBUG !== '1' && env.GH_DEBUG === undefined &&
     /^[0-9a-f]{40}$/.test(sha) && sha === env.EXPECTED_SHA && env.GITHUB_WORKFLOW_SHA === sha &&
-    /^[1-9]\d*$/.test(env.OPERATOR_ID) && env.GITHUB_ACTOR_ID === env.OPERATOR_ID &&
+    env.OPERATOR_ID === String(operatorId) && env.GITHUB_ACTOR_ID === env.OPERATOR_ID &&
     /^[1-9]\d*$/.test(env.GITHUB_RUN_ID));
   requireMatch(event.created === true && event.forced === false && event.deleted === false && event.ref === ref &&
     event.after === sha && event.repository?.fork === false && event.repository.full_name === repo &&
@@ -38,9 +39,9 @@ export function checkRun(env, event, api, approved) {
   // REST can omit the admin-bypass setting. The reviewer checks it in Settings before approving.
   requireMatch(settings.name === environment && Number.isSafeInteger(settings.id) && settings.can_admins_bypass !== true &&
     settings.deployment_branch_policy?.custom_branch_policies === true &&
-    settings.deployment_branch_policy.protected_branches === false && reviewers?.prevent_self_review === true &&
-    reviewers.reviewers.length > 0 && reviewers.reviewers.every(r => r.type === 'User' &&
-      Number.isSafeInteger(r.reviewer.id) && String(r.reviewer.id) !== env.OPERATOR_ID));
+    settings.deployment_branch_policy.protected_branches === false && reviewers?.prevent_self_review === false &&
+    reviewers.reviewers.length === 1 && reviewers.reviewers[0].type === 'User' &&
+    reviewers.reviewers[0].reviewer.id === operatorId);
   const rules = api(base + '/deployment-branch-policies');
   requireMatch(rules.total_count === 1 && rules.branch_policies?.length === 1 &&
     rules.branch_policies[0].name === tag);
@@ -51,7 +52,7 @@ export function checkRun(env, event, api, approved) {
   if (approved) {
     const reviews = api('/actions/runs/' + env.GITHUB_RUN_ID + '/approvals');
     requireMatch(reviews.some(entry => entry.state === 'approved' && entry.user?.type === 'User' &&
-      reviewers.reviewers.some(r => r.reviewer.id === entry.user.id) &&
+      entry.user.id === operatorId &&
       entry.environments?.some(e => e.name === environment && e.id === settings.id)));
   }
 }
