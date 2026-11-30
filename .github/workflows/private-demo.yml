@@ -1,0 +1,89 @@
+name: Prepare the closed demo
+
+on:
+  push:
+    tags: [airmanager-demo-preview-01]
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: airmanager-demo-preview-once
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'demforce/AirManager' && github.repository_id == '1289172179' &&
+      github.event.repository.fork == false && github.event.created && !github.event.deleted &&
+      !github.event.forced && github.ref == 'refs/tags/airmanager-demo-preview-01' &&
+      github.sha == vars.DEMO_REVIEWED_SHA && github.actor_id == vars.DEMO_OPERATOR_ID &&
+      github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and authorization
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ vars.DEMO_REVIEWED_SHA }}
+          TAG_POLICY_ID: ${{ vars.DEMO_TAG_POLICY_ID }}
+          OPERATOR_ID: ${{ vars.DEMO_OPERATOR_ID }}
+        run: |
+          node --test scripts/private-demo-run.test.mjs >/dev/null 2>&1
+          node scripts/private-demo-run.mjs verify
+          export GIT_INDEX_FILE="$RUNNER_TEMP/closed-demo-index"
+          git read-tree HEAD
+          git rm --quiet --cached -- .github/workflows/private-demo.yml .github/scripts/verify-closed-demo.sh scripts/private-demo-{migrate,run,run.test}.mjs
+          test "$(git write-tree)" = "22b6a7a335b60f481714108e9c05abe3922e27c6"
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: 22.23.5
+          package-manager-cache: false
+      - name: Verify the reviewed lock, application and closed Preview build
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: bash .github/scripts/verify-closed-demo.sh
+
+  initialize-database:
+    needs: verify
+    runs-on: ubuntu-24.04
+    environment: airmanager-demo-preview
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: 22.23.5
+          package-manager-cache: false
+      - name: Install without database credentials
+        run: npm ci --strict-peer-deps --no-audit --no-fund >/dev/null 2>&1
+      - name: Recheck refs and independent environment approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ vars.DEMO_REVIEWED_SHA }}
+          TAG_POLICY_ID: ${{ vars.DEMO_TAG_POLICY_ID }}
+          OPERATOR_ID: ${{ vars.DEMO_OPERATOR_ID }}
+        run: node scripts/private-demo-run.mjs approved
+      - name: Check the marker, apply migrations and verify the ledger
+        env:
+          DATABASE_URL: ${{ secrets.DEMO_MIGRATION_URL }}
+          AIRMANAGER_DEMO_NEON_HOST: ${{ secrets.DEMO_DB_HOST }}
+        run: |
+          node scripts/private-demo-migrate.mjs >/dev/null 2>&1 || { echo 'Migration or ledger verification failed.'; exit 1; }
+      - name: Bootstrap the empty synthetic database once
+        env:
+          DATABASE_URL: ${{ secrets.DEMO_RUNTIME_URL }}
+          AIRMANAGER_DEMO_NEON_HOST: ${{ secrets.DEMO_DB_HOST }}
+          DEMO_BOOTSTRAP_ACCOUNTS: ${{ secrets.DEMO_BOOTSTRAP_ACCOUNTS }}
+          DATABASE_POOL_MAX: '2'
+          AIRMANAGER_DEMO_MAIL_DISABLED: '1'
+        run: |
+          node --import tsx scripts/private-demo-bootstrap.ts --apply >/dev/null 2>&1 || { echo 'Synthetic bootstrap failed.'; exit 1; }

@@ -1,4 +1,5 @@
-import nodemailer from 'nodemailer';
+import { privateDemoMailDisabled } from '@/lib/private-demo.mjs';
+import nodemailer from 'airmanager-smtp';
 import { env } from '@/lib/env';
 import { getSmtpSettingsForMailer } from '@/server/services/app-settings.service';
 import { MailRecipientChangedError, type MailMessage, type MailSender } from './mail-sender';
@@ -17,6 +18,7 @@ import { MailRecipientChangedError, type MailMessage, type MailSender } from './
  */
 export class SmtpMailSender implements MailSender {
   async send(message: MailMessage): Promise<void> {
+    if (privateDemoMailDisabled()) throw new Error('Private demo SMTP is disabled.');
     const settings = await getSmtpSettingsForMailer();
 
     let host = settings.host || env.SMTP_HOST;

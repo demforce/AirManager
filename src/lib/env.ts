@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isHostedDemo, privatePreviewOrigin } from './private-demo.mjs';
 
 // The .env.example placeholders — booting production with either of these
 // would mean a known, public secret signs sessions or authorizes jobs.
@@ -78,7 +79,11 @@ export const envSchema = z
 export type Env = z.infer<typeof envSchema>;
 
 function loadEnv(): Env {
-  const parsed = envSchema.safeParse(process.env);
+  const vars = process.env;
+  const demo = isHostedDemo(vars);
+  const origin = demo ? privatePreviewOrigin(vars) : null;
+  if (demo && !origin) throw new Error('Private demo Preview origin unavailable.');
+  const parsed = envSchema.safeParse(origin ? { ...vars, APP_URL: origin } : vars);
 
   if (!parsed.success) {
     const details = z.prettifyError(parsed.error);

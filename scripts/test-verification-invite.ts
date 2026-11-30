@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
-import SMTPConnection from 'nodemailer/lib/smtp-connection';
+import SMTPConnection from 'airmanager-smtp/lib/smtp-connection';
 import './require-mail-integration-db';
 import { prisma } from '../src/server/db/prisma';
 import { createPerson } from '../src/server/services/people.service';

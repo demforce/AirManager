@@ -1,3 +1,4 @@
+import { privateDemoMailDisabled } from '@/lib/private-demo.mjs';
 import { openCandidate } from '@/server/crypto/address-candidate';
 import { accountMailboxUncontested, candidateMailboxAvailable } from './account-mailbox';
 import { createHash, randomBytes } from 'node:crypto';
@@ -621,6 +622,7 @@ export async function processMailAttempt(attempt: MailAttempt, club?: string, lo
   return result;
 }
 export async function runMailCycle(intervalMs = DEFAULT_SCAN_MS, loopbackOnly = false) {
+  if (privateDemoMailDisabled()) throw new Error('Private demo SMTP is disabled.');
   await prisma.$transaction(async tx => {
     await lockChannel(tx);
     const now = await databaseNow(tx);
