@@ -13,6 +13,10 @@ npm run lint >/dev/null 2>&1
 phase=typecheck
 npm run typecheck >/dev/null 2>&1
 phase=poppler-check
+if ! command -v pdftotext >/dev/null; then
+  sudo apt-get update >/dev/null 2>&1
+  sudo apt-get install -y poppler-utils >/dev/null 2>&1
+fi
 command -v pdftotext >/dev/null
 phase=unit-tests
 npm run test:quiet >/dev/null 2>&1
