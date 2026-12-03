@@ -32,6 +32,10 @@ for (const registry of ['logbook', 'pilots'] as const) {
       const table = page.locator(`div.${registry}-desktop-body`);
       const rows = table.locator(registry === 'pilots' ? '[data-testid^=pilot-row-]' : '[data-testid=flight-row]');
       await expect(rows).toHaveCount(20);
+      if (registry === 'logbook') {
+        // This historical fixture has a date and a duration, but neither timestamp.
+        await expect(rows.first()).not.toContainText(/\b\d{2}:\d{2}\s*–\s*\d{2}:\d{2}\b/);
+      }
       await page.evaluate(() => document.fonts.ready);
 
       for (const theme of ['light', 'dark'] as const) {

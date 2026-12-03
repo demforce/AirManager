@@ -205,9 +205,6 @@ export type BillingConsoleProps = {
   labels: BillingConsoleLabels;
 };
 
-/* 9 columns now (story Billing-2): Data/Pilota/Tipo/Descrizione/Metodo/Entrate/Uscite/Stato/Azioni — Metodo widened to fit the inline reclassify <select> (AC 3); Tipo narrowed (ricavo/costo/acconto/giroconto are all short, unlike the old raw kind labels). */
-const COLS = '92px 1.1fr 112px minmax(160px,1.3fr) 126px 96px 96px 104px 72px';
-
 const BOOK_TYPES: readonly BookTypeDto[] = ['REVENUE', 'COST', 'DEPOSIT', 'TRANSFER'];
 
 const BOOK_TYPE_TONE: Record<BookTypeDto, BadgeTone> = {
@@ -866,7 +863,7 @@ export function BillingConsole({
           </p>
         ) : (
           <div className="students billing-desktop-body">
-            <div className="student-row header" style={{ gridTemplateColumns: COLS }}>
+            <div className="student-row header">
               <div>{labels.table.date}</div>
               <div>{labels.table.pilot}</div>
               <div>{labels.table.type}</div>
@@ -883,7 +880,7 @@ export function BillingConsole({
               // Review F7: club perspective for BOTH Entrate/Uscite columns, shared with the xlsx export — never `row.amountCents` directly.
               const clubAmountCents = ledgerClubAmountCents(row);
               return (
-                <div key={row.id} className="student-row" data-testid="transaction-row" style={{ gridTemplateColumns: COLS }}>
+                <div key={row.id} className="student-row" data-testid="transaction-row">
                   <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-2)' }}>
                     {formatDateOnly(row.date, moneyLocale)}
                   </div>

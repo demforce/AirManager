@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
-import { ensureValidSeedExpiries, waitForDashboardContent } from './helpers';
+import { ensureValidSeedExpiries, personIdByEmail, waitForDashboardContent } from './helpers';
 import { seedAircraftRate } from './db-fixtures';
 
 const ADMIN_EMAIL = 'admin@airmanager.local';
@@ -160,6 +160,7 @@ type RegisterFlightParams = {
   minutes: number;
   /** Story 16.2 — the takeoff clock time (UTC, `HH:MM`), so two flights of the SAME test can share an aircraft and a day without overlapping (409 `FLIGHT_OVERLAP`). Defaults to `10:00`, the value every pre-existing call site used implicitly. */
   takeoffTimeUtc?: string;
+  noCharge?: boolean;
 };
 
 /**
@@ -182,6 +183,7 @@ async function registerFlight(page: Page, params: RegisterFlightParams): Promise
       takeoffAt,
       landingAt,
       flightType: params.flightType,
+      ...(params.noCharge === undefined ? {} : { noCharge: params.noCharge }),
       force: true,
     },
   });
@@ -191,6 +193,30 @@ async function registerFlight(page: Page, params: RegisterFlightParams): Promise
 }
 
 test.describe('Flight log with filters and role-scoped visibility (Story 5.4, AC 1/2/3/4; FR-17)', () => {
+  test('a pilot reads takeoff and landing on desktop without edit permission', async ({ page, browser }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const email = 'pilot@airmanager.local';
+    const personId = await personIdByEmail(page, email);
+    const aircraft = await createAircraftWithRate(page, 15000);
+    const date = '2020-02-17';
+    // 22:30Z in February is 23:30 in Rome, landing at 00:10 the next local day.
+    const { id } = await registerFlight(page, {
+      aircraftId: aircraft.id, personId, flightType: 'TOURISM', flightDate: date, takeoffTimeUtc: '22:30', minutes: 40, noCharge: true,
+    });
+    const pilot = await browser.newPage();
+    try {
+      await loginExpectingDashboard(pilot, email);
+      await pilot.goto(`/it/dashboard/logbook?dateFrom=${date}&dateTo=${date}`);
+      const row = pilot.getByTestId('flight-row').filter({ hasText: aircraft.registration });
+      await expect(row.getByText('23:30 – 00:10', { exact: true })).toBeVisible();
+      await expect(row.getByText('0:40', { exact: true })).toBeVisible();
+      await expect(row.getByRole('button')).toHaveCount(0);
+    } finally {
+      await pilot.close();
+      expect((await page.request.delete(`/api/v1/flights/${id}`)).status()).toBe(204);
+    }
+  });
+
   test('a pilot sees ONLY their own flights (own or as instructor) in their own-access registry — no form, no actions', async ({
     page,
   }) => {
@@ -318,6 +344,8 @@ test.describe('Flight log with filters and role-scoped visibility (Story 5.4, AC
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toContainText(aircraftA.registration);
     await expect(rows.first()).toContainText(personA.lastName);
+    // Same read-only information for staff, with summer time in May.
+    await expect(rows.getByText('12:00 – 12:30', { exact: true })).toBeVisible();
 
     await resetFiltersAndSettle(page, page.getByTestId('flight-filter-aircraft'), aircraftA.registration);
 

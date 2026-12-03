@@ -220,7 +220,7 @@ function flightTypeLabel(type: FlightTypeDto, labels: LogbookConsoleLabels['flig
 
 // The person column starts at 200px (was 150px, story 19.12b): its sub-line reads «Istruttore: ⟨nome⟩» instead of
 // «CFI ⟨nome⟩», and 200px keeps the room for the name the old 150px left (17 characters of 11px mono).
-const COLS = '92px 150px minmax(200px,1.5fr) 110px 130px 64px 55px 55px 100px minmax(130px,1.2fr) 150px';
+const COLS = '104px 150px minmax(200px,1.5fr) 110px 130px 64px 55px 55px 100px minmax(130px,1.2fr) 150px';
 
 export function LogbookConsole({
   canManage,
@@ -364,14 +364,11 @@ export function LogbookConsole({
     return flight.instructor ? labels.mobile.instructorLine.replace('{name}', personLabel(flight.instructor)) : null;
   }
 
-  /**
-   * Parity of the sheet with the desktop row (AC 2, lesson 15.5 F2): the 11
-   * columns, what the row shows OUTSIDE a column (the no-charge sub-line of
-   * the Costo cell) and what the DTO carries that the desktop table has no
-   * room for (orari — ratifica R-15.6-b: the phone may show MORE, never
-   * less). No deroga row: story 19.9 (A10) shows a derogated flight like any
-   * other.
-   */
+  function flightTimes(flight: FlightListItemDto): string | null {
+    if (!flight.takeoffAt || !flight.landingAt) return null;
+    return `${formatTimeOfDay(new Date(flight.takeoffAt), moneyLocale)} – ${formatTimeOfDay(new Date(flight.landingAt), moneyLocale)}`;
+  }
+
   function sheetRows(flight: FlightListItemDto): BottomSheetRow[] {
     const pic = flightPicPerson(flight);
     const route = flightRouteLabel(flight.departureAirfield, flight.arrivalAirfield);
@@ -387,13 +384,7 @@ export function LogbookConsole({
         v: `${flightTypeLabel(flight.flightType, labels.flightTypes)}${flight.isSolo ? ` — ${labels.table.soloSuffix}` : ''}`,
       },
       { k: labels.table.hours, v: formatMinutes(flight.minutes) },
-      {
-        k: labels.mobile.times,
-        v:
-          flight.takeoffAt && flight.landingAt
-            ? `${formatTimeOfDay(new Date(flight.takeoffAt), moneyLocale)} – ${formatTimeOfDay(new Date(flight.landingAt), moneyLocale)}`
-            : labels.table.noValue,
-      },
+      { k: labels.mobile.times, v: flightTimes(flight) ?? labels.table.noValue },
       { k: labels.mobile.takeoffs, v: flight.takeoffs },
       { k: labels.mobile.landings, v: flight.landings },
       {
@@ -642,11 +633,13 @@ export function LogbookConsole({
             </div>
             {items.map((flight) => {
               const pic = flightPicPerson(flight);
+              const times = flightTimes(flight);
               const typeTone: BadgeTone = flight.flightType === 'SCHOOL' ? 'info' : '';
               return (
                 <div key={flight.id} className="lb-row" data-testid="flight-row">
                   <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-2)' }}>
                     {formatDateOnly(flight.flightDate, moneyLocale)}
+                    {times && <div className="student-sub" title={labels.mobile.times}>{times}</div>}
                   </div>
                   <div className="mono" style={{ fontSize: 11.5, fontWeight: 600 }}>
                     {flight.departureAirfield && flight.arrivalAirfield ? `${flight.departureAirfield} → ${flight.arrivalAirfield}` : labels.table.noValue}

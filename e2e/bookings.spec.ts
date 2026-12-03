@@ -883,6 +883,13 @@ test.describe('Aircraft bookings (Story 7.1, AC 1/2/3)', () => {
     await expect(page.getByTestId('schedule-free-aircraft')).toHaveCount(0);
     await expect(page.getByTestId('booking-row')).toHaveCount(1);
     await expect(page.getByTestId('booking-row')).toContainText(booked.registration);
+    const actionCell = page.getByRole('table', { name: 'Prenotazioni', exact: true })
+      .getByRole('row').filter({ hasText: booked.registration }).getByRole('cell').last();
+    const move = actionCell.getByRole('button', { name: 'Modifica', exact: true });
+    await move.focus();
+    await expect(move).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(actionCell.getByTestId('booking-flown-action')).toBeFocused();
 
     await page.getByTestId('export-menu-trigger').click();
     for (const id of ['export-menu-pdf', 'export-menu-xls']) {
@@ -896,6 +903,9 @@ test.describe('Aircraft bookings (Story 7.1, AC 1/2/3)', () => {
     await expect(rows).toHaveCount(1);
     await expect(freeRow).toBeVisible();
     await expect(page.getByTestId('booking-row')).toHaveCount(0);
+    const emptyList = page.getByTestId('bookings-list-section');
+    await expect(emptyList.getByText('Nessuna prenotazione.', { exact: true })).toBeVisible();
+    await expect(emptyList.getByRole('cell')).toHaveCount(0);
     await page.getByTestId('calendar-view-week').click();
     await expect(page).toHaveURL(new RegExp(`aircraft=${free.id}`));
     await expect(page.getByTestId('schedule-week-day')).toHaveCount(7);
@@ -903,6 +913,25 @@ test.describe('Aircraft bookings (Story 7.1, AC 1/2/3)', () => {
     await page.goto(`/it/dashboard/bookings?date=${targetDay}&aircraft=no-such-id`);
     await expect(bookedRow).toBeVisible();
     await expect(page.getByTestId('schedule-free-aircraft')).toBeVisible();
+
+    await page.context().clearCookies();
+    await loginExpectingDashboard(page, 'instructor@airmanager.local');
+    await page.goto(`/it/dashboard/bookings?date=${targetDay}&aircraft=${booked.id}`);
+    const list = page.getByTestId('bookings-list-section');
+    const table = list.getByRole('table', { name: 'Prenotazioni', exact: true });
+    await expect(table.getByRole('columnheader')).toHaveText(['Persona', 'Inizio', 'Fine', 'Velivolo', 'Stato', 'Azioni']);
+    const cells = table.getByRole('row').filter({ hasText: booked.registration }).getByRole('cell');
+    await expect(cells).toHaveCount(6);
+    await expect(cells.nth(0)).toContainText(`${pilot.firstName} ${pilot.lastName}`);
+    const romeClock = new Intl.DateTimeFormat('it-IT', { timeZone: 'Europe/Rome', hour: '2-digit', minute: '2-digit' });
+    await expect(cells.nth(1)).toContainText(romeClock.format(new Date(targetDay + 'T09:00:00Z')));
+    await expect(cells.nth(2)).toContainText(romeClock.format(new Date(targetDay + 'T10:00:00Z')));
+    await expect(cells.nth(3)).toHaveText(booked.registration);
+    await expect(cells.nth(4)).toHaveText('Approvata');
+    await expect(cells.nth(5).getByRole('button')).toHaveCount(0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(list.getByRole('table')).toHaveCount(0);
+    await expect(list.getByTestId('booking-row-mobile').filter({ hasText: booked.registration })).toBeVisible();
   });
 
   test('18.4: desktop planning and overview offer a bounded, hit-testable search popover', async ({ page }) => {

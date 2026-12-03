@@ -199,6 +199,35 @@ test.describe('Unified billing ledger (Story 12.9; Entrate/Uscite + bookType col
     await expect(billingRows(page).nth(1)).toContainText('Voce cassa manuale');
   });
 
+  test('two deposits identify their owners before an adjustment on compact and wide desktops', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const owners = [
+      await createPilotPerson(page, 'Versamento-Alfa'),
+      await createPilotPerson(page, 'Versamento-Beta'),
+    ];
+    // Reserve a date outside the 2000–2009 window used for global row counts.
+    const day = '2015-02-17';
+    await recordTopUp(page, owners[0].personId, 28500, day);
+    await recordTopUp(page, owners[1].personId, 49300, day);
+    await gotoBilling(page, { dateFrom: day, dateTo: day });
+    for (const width of [1280, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const [index, owner] of owners.entries()) {
+        const amount = index === 0 ? '285,00' : '493,00';
+        const row = billingRows(page).filter({ hasText: owner.lastName });
+        await expect(row).toContainText(amount);
+        const adjust = row.getByRole('button', { name: 'Rettifica', exact: true });
+        const name = row.getByText(personOptionLabel(owner), { exact: true });
+        await row.scrollIntoViewIfNeeded();
+        expect(await row.evaluate(el => el.parentElement!.scrollLeft)).toBe(0);
+        await expect(name).toBeInViewport({ ratio: 1 });
+        await expect(adjust).toBeInViewport({ ratio: 1 });
+        // A zero-width or ellipsized cell still has the right DOM text.
+        expect(await name.evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      }
+    }
+  });
+
   test('bookType filter (story Billing-2, AC 2; story 16.6b): DEPOSIT narrows to acconti (a TOP_UP and the rettifiche of its chain), REVENUE narrows to ricavi — independent of the "Categoria" filter', async ({ page }) => {
     await loginExpectingDashboard(page, ADMIN_EMAIL);
     const pilot = await createPilotPerson(page, 'TipoFiltro');

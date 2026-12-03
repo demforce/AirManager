@@ -3166,6 +3166,20 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{
    (desktop measured identical at 488/488 @1280), and is neutralised inside it. */
 .billing-split{ grid-template-columns: 1fr 1fr; }
 
+/* Keep the owner and the adjustment visible together on a laptop. The method
+   selector and the two money columns retain their full widths at both sizes. */
+.students.billing-desktop-body{ container-type: inline-size; }
+.billing-desktop-body > .student-row{
+  grid-template-columns: 92px minmax(115px,1.1fr) 112px minmax(160px,1.3fr) 126px 96px 96px 104px 72px;
+}
+.billing-desktop-body .student-name{ white-space: normal; overflow-wrap: anywhere; }
+@container (max-width: 1100px){
+  .billing-desktop-body > .student-row{
+    column-gap: 7px;
+    grid-template-columns: 84px minmax(115px,1.1fr) 90px minmax(130px,1.3fr) 126px 96px 96px 88px 72px;
+  }
+}
+
 /* The declarations three nodes carried inline. An inline `display`/`width`/
    `max-height` cannot be overridden by a media query, and the phone face has
    to hide the first, stretch the second and grow the third. Identical computed
