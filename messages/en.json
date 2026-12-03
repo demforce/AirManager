@@ -1664,6 +1664,16 @@
     "smtp": {
       "title": "Email (SMTP)",
       "sub": "Outgoing mail for invitations, reminders and alerts",
+      "previewTest": {
+        "destination": "In this Preview the test goes only to the Gmail address set on the server. One test every 15 minutes. The history below covers SMTP.",
+        "disabled": "Manual email testing is disabled in this Preview.",
+        "clubContact": "Club contact address. The Preview test uses its own fixed recipient.",
+        "ACCEPTED": "Resend accepted the test email. Check the configured inbox to confirm receipt.",
+        "REJECTED": "Resend declined the test email.",
+        "UNCERTAIN": "Acceptance could not be confirmed. Check the configured inbox before requesting another test.",
+        "limited": "A test was requested in the last 15 minutes. Wait until that interval has passed.",
+        "unavailable": "The manual email test is unavailable."
+      },
       "testEmail": "Send test email",
       "testEmailSent": "Test email sent.",
       "testEmailFailed": "Send failed. Check the SMTP configuration.",

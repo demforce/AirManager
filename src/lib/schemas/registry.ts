@@ -342,6 +342,7 @@ const ERROR_DESCRIPTIONS: Record<number, string> = {
   404: 'The requested resource does not exist.',
   409: 'The request conflicts with the current state of the resource.',
   422: 'Validation failed (Zod schema or domain-level).',
+  429: 'The request limit has been reached.',
 };
 
 /**
@@ -350,7 +351,7 @@ const ERROR_DESCRIPTIONS: Record<number, string> = {
  * story 1.3 review F2: even unmapped errors now have a documented,
  * leak-free envelope).
  */
-function errorResponses(...statuses: Array<401 | 403 | 404 | 409 | 422>): Record<number, ResponseConfig> {
+function errorResponses(...statuses: Array<401 | 403 | 404 | 409 | 422 | 429>): Record<number, ResponseConfig> {
   const responses: Record<number, ResponseConfig> = {
     500: { description: 'Unexpected server error (AD-8 `INTERNAL_ERROR`).', content: jsonContent(errorEnvelopeSchema) },
   };
@@ -1761,9 +1762,16 @@ registry.registerPath({
 });
 
 registry.registerPath({
-  method: 'post', path: '/api/v1/settings/smtp/test-email', summary: 'Test SMTP using the saved club contact',
-  description: 'sent is true only after the final SMTP confirmation. A missing confirmation is uncertain.', tags: ['Settings'], security,
-  responses: { 200: { description: 'Normalized observation for this manual test.', content: jsonContent(testEmailResultSchema) }, ...errorResponses(401,403,409,422) },
+  method: 'post', path: '/api/v1/settings/smtp/test-email', summary: 'Send a manual test email',
+  description: 'Normally uses saved SMTP and club contact. In the closed Preview, an explicitly enabled admin test requires the exact same origin and an Idempotency-Key (v4 UUID) per click, accepts no body or query, and uses only the server-configured recipient. Acceptance is a transport observation.',
+  tags: ['Settings'], security,
+  request: { headers: z.object({ 'Idempotency-Key': z.uuidv4().optional() }) },
+  responses: {
+    200: { description: 'Result from the configured test transport.', content: jsonContent(z.union([
+      testEmailResultSchema, z.object({ outcome: z.enum(['ACCEPTED', 'REJECTED', 'UNCERTAIN']) }),
+    ])) },
+    ...errorResponses(401, 403, 409, 422, 429),
+  },
 });
 
 registry.registerPath({

@@ -64,9 +64,9 @@ function bilingual(it: string, en: string) {
   return { text: it + ' / ' + en, formatted: html`${it} / <span lang="en">${en}</span>` };
 }
 
-export function renderClubProbe(itFooter: string, enFooter: string): EmailContent {
+export function renderClubProbe(itFooter: string, enFooter: string, transport: 'smtp' | 'https' = 'smtp'): EmailContent {
   const subject = bilingual('AirManager — Email di prova', 'Test email');
-  const body = bilingual('Email di prova', 'SMTP test · AirManager.');
+  const body = bilingual('Email di prova', transport === 'https' ? 'Test email · AirManager.' : 'SMTP test · AirManager.');
   const footer = bilingual(itFooter, enFooter);
   const paragraph = html`<p style="margin:0 0 16px;font-size:16px;line-height:1.55">${body.formatted}</p>`;
   return { subject: subject.text, text: body.text, html: layout('it', subject.text, subject.formatted, footer.formatted, [paragraph]) };

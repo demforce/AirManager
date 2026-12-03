@@ -1664,6 +1664,16 @@
     "smtp": {
       "title": "Email (SMTP)",
       "sub": "Posta in uscita per inviti, promemoria e avvisi",
+      "previewTest": {
+        "destination": "In questa Preview la prova viene inviata solo alla Gmail configurata sul server. Una prova ogni 15 minuti. Lo storico qui sotto riguarda SMTP.",
+        "disabled": "La prova manuale della posta è disattivata in questa Preview.",
+        "clubContact": "Recapito del club. La prova in Preview usa un destinatario fisso separato.",
+        "ACCEPTED": "Resend ha accettato l’email di prova. Controlla la casella configurata per confermare la ricezione.",
+        "REJECTED": "Resend ha rifiutato l’email di prova.",
+        "UNCERTAIN": "L’accettazione è incerta. Controlla la casella configurata prima di richiedere un’altra prova.",
+        "limited": "È già stata richiesta una prova negli ultimi 15 minuti. Attendi che trascorra questo intervallo.",
+        "unavailable": "La prova manuale della posta non è disponibile."
+      },
       "testEmail": "Invia email di prova",
       "testEmailSent": "Email di prova inviata.",
       "testEmailFailed": "Impossibile inviare l'email di prova. Controlla la configurazione SMTP.",
