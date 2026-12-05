@@ -5,6 +5,11 @@ import type { NegativeBalanceItem } from '@/server/services/accounts.service';
 /** The wire contract and client snapshot share one schema. */
 export type BillingLiveSnapshot = BillingLiveResponseDto;
 
+/** The date inputs and ledger filters both use sortable YYYY-MM-DD strings. */
+export function billingPeriodIsInverted(from: string | undefined, to: string | undefined): boolean {
+  return Boolean(from && to && from > to);
+}
+
 export type BillingCompensationRow = Pick<InstructorCompensationSummaryItem, 'personId' | 'firstName' | 'lastName' | 'mtdMinutes' | 'payoutRateCents' | 'owedMtdCents'>;
 export type BillingNegativeBalanceRow = Pick<NegativeBalanceItem, 'personId' | 'firstName' | 'lastName' | 'balanceCents'>;
 

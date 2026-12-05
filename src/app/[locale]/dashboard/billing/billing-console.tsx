@@ -53,6 +53,7 @@ import { useToast } from '@/components/ui/toast';
 import { Link, useRouter } from '@/i18n/navigation';
 import { NEGATIVE_BALANCES_HREF } from '@/lib/negative-balance-links';
 import { buildPdfExportHref } from '@/lib/export-href';
+import { billingPeriodIsInverted } from '@/lib/billing-live';
 import { currentMonthRange } from '@/lib/period-presets';
 import type { AppLocale } from '@/i18n/routing';
 import type { PaymentMethodDto } from '@/lib/schemas/accounts';
@@ -73,10 +74,6 @@ type SheetStep = 'none' | 'adjust' | 'reverse' | 'reclassify';
 export type BillingFilters = { dateFrom: string; dateTo: string; bookType: string; categoryId: string; personQuery: string; unattributed: boolean };
 
 type BillingPeriod = Pick<BillingFilters, 'dateFrom' | 'dateTo'>;
-
-function periodIsInverted({ dateFrom, dateTo }: BillingPeriod): boolean {
-  return dateFrom !== '' && dateTo !== '' && dateFrom > dateTo;
-}
 
 /**
  * Same debounce-before-navigating idiom as `pilots-console.tsx`/`fleet-console.tsx`,
@@ -118,7 +115,6 @@ export type BillingConsoleLabels = {
   exportMenu: { label: string; xlsLabel: string; pdfLabel: string };
   table: {
     cardTitle: string;
-    shown: string;
     date: string;
     pilot: string;
     type: string;
@@ -205,7 +201,7 @@ export type BillingConsoleProps = {
   filters: BillingFilters;
   personOptions: PersonOption[];
   categoryOptions: CategoryOption[];
-  exportHref: string;
+  exportHref: string | null;
   moneyLocale: 'it' | 'en';
   locale: 'it' | 'en';
   labels: BillingConsoleLabels;
@@ -262,8 +258,10 @@ export function BillingConsole({
   const tBilling = useTranslations('BillingPage');
   const tPeriod = useTranslations('AccountStatementPage.period');
   const { snapshot, reconcile, cancelPending } = useBillingLive();
-  const { items, page, pageSize, total } = snapshot.transactions;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const ledger = snapshot.transactions;
+  const items = ledger?.items ?? [];
+  const page = ledger?.page ?? 1;
+  const totalPages = ledger ? Math.ceil(ledger.total / ledger.pageSize) : 0;
   const byCategory = snapshot.summary.byCategory.categories;
   const compensation = snapshot.compensation;
   const negativeBalances = snapshot.negativeBalances.top;
@@ -275,12 +273,14 @@ export function BillingConsole({
   }
   const [filters, setFilters] = useState<BillingFilters>(initialFilters);
   // Only an unfinished, inverted edit lives here. Navigation and exports keep the applied filters.
-  const [invalidPeriod, setInvalidPeriod] = useState<BillingPeriod | null>(null);
+  const [invalidPeriod, setInvalidPeriod] = useState<BillingPeriod | null>(
+    ledger === null ? { dateFrom: initialFilters.dateFrom, dateTo: initialFilters.dateTo } : null,
+  );
   const desktopPeriod = invalidPeriod ?? filters;
   const reportPeriod = initialFilters.dateFrom && initialFilters.dateTo
     ? { from: initialFilters.dateFrom, to: initialFilters.dateTo }
     : currentMonthRange(new Date(snapshot.asOf));
-  const cashReportPdfHref = buildPdfExportHref('/api/v1/cash-report/pdf', reportPeriod, locale);
+  const cashReportPdfHref = ledger && buildPdfExportHref('/api/v1/cash-report/pdf', reportPeriod, locale);
   const [personQueryInput, setPersonQueryInput] = useState(initialFilters.personQuery);
   const [editorOpen, setEditorOpen] = useState(false);
 
@@ -319,7 +319,7 @@ export function BillingConsole({
   const [sheetMethod, setSheetMethod] = useState<PaymentMethodDto | null>(null);
   /** `null` while the panel is closed; the filter values being edited while it is open. */
   const [filterDraft, setFilterDraft] = useState<BillingFilters | null>(null);
-  const panelPeriodInvalid = filterDraft !== null && periodIsInverted(filterDraft);
+  const panelPeriodInvalid = filterDraft !== null && billingPeriodIsInverted(filterDraft.dateFrom, filterDraft.dateTo);
   const panelDateToRef = useRef<HTMLInputElement>(null);
   /**
    * One ref per action button and one per step's first control: the sheet moves
@@ -366,7 +366,7 @@ export function BillingConsole({
 
   function handleDateChange(field: keyof BillingPeriod, value: string): void {
     const next = { dateFrom: desktopPeriod.dateFrom, dateTo: desktopPeriod.dateTo, [field]: value };
-    if (periodIsInverted(next)) {
+    if (billingPeriodIsInverted(next.dateFrom, next.dateTo)) {
       setInvalidPeriod(next);
       return;
     }
@@ -756,7 +756,7 @@ export function BillingConsole({
             difference, and the reason those two cannot be the same elements. */}
         <div className="card-head billing-head">
           <div className="card-title">{labels.table.cardTitle}</div>
-          <span className="card-sub">{tBilling('table.shown', { shown: items.length, total })}</span>
+          {ledger && <span className="card-sub">{tBilling('table.shown', { shown: items.length, total: ledger.total })}</span>}
           <div className="spacer" />
           {/* R-15.8a-j: on the phone these three outcomes are toasts (the phone
               writes never set them — their only triggers, the `.mini-modal`s and
@@ -887,13 +887,15 @@ export function BillingConsole({
           <button type="button" className="btn billing-filters-trigger" onClick={openFilterPanel} data-testid="mobile-billing-filters-button">
             {panelActiveCount === 0 ? labels.mobile.filters : labels.mobile.filtersCount.replace('{count}', String(panelActiveCount))}
           </button>
-          <ExportMenu label={labels.exportMenu.label} pdfLabel={labels.exportMenu.pdfLabel} pdfHref={cashReportPdfHref} xlsLabel={labels.exportMenu.xlsLabel} xlsHref={exportHref} mobileMoreLabel={labels.mobile.moreActions} />
+          {cashReportPdfHref && exportHref && (
+            <ExportMenu label={labels.exportMenu.label} pdfLabel={labels.exportMenu.pdfLabel} pdfHref={cashReportPdfHref} xlsLabel={labels.exportMenu.xlsLabel} xlsHref={exportHref} mobileMoreLabel={labels.mobile.moreActions} />
+          )}
           <button type="button" className="btn primary" onClick={() => setEditorOpen(true)} data-testid="billing-new-transaction-button">
             <Icon.plus /> {labels.newTransaction}
           </button>
         </div>
 
-        {items.length === 0 ? (
+        {ledger === null ? null : items.length === 0 ? (
           <p className="card-body billing-desktop-body" data-testid="billing-empty">
             {labels.table.empty}
           </p>
@@ -1028,7 +1030,9 @@ export function BillingConsole({
           </div>
 
           <div data-testid="mobile-billing-list">
-            {items.length === 0 ? (
+            {ledger === null ? (
+              <p className="fld-error">{tPeriod('invalidRange')}</p>
+            ) : items.length === 0 ? (
               <div className="mobile-empty-state">
                 <p className="mobile-card-empty" data-testid="mobile-billing-empty">{hasActiveFilter ? tEmpty('filtered') : labels.mobile.empty}</p>
                 {hasActiveFilter ? <button type="button" className="btn" onClick={() => handleReset()} data-testid="mobile-billing-clear-filters">{tEmpty('clearFilters')}</button> : null}

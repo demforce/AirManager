@@ -1,13 +1,19 @@
 'use client';
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useRouter } from 'next/navigation';
 import { useTranslations } from 'next-intl';
 import { useToast } from '@/components/ui/toast';
 import type { BillingLiveSnapshot } from '@/lib/billing-live';
 import type { BillingFilters } from './billing-console';
 
+// An invalid deep link has no ledger result. The wire response always has one.
+type BillingPageSnapshot = Omit<BillingLiveSnapshot, 'transactions'> & {
+  transactions: BillingLiveSnapshot['transactions'] | null;
+};
+
 type BillingLiveContextValue = {
-  snapshot: BillingLiveSnapshot;
+  snapshot: BillingPageSnapshot;
   reconcile: () => Promise<void>;
   cancelPending: () => void;
 };
@@ -25,8 +31,12 @@ function queryFor(filters: BillingFilters, page: number, pageSize: number): URLS
   return query;
 }
 
-export function BillingLiveProvider({ initial, filters, children }: { initial: BillingLiveSnapshot; filters: BillingFilters; children: ReactNode }) {
-  const [snapshot, setSnapshot] = useState(initial);
+export function BillingLiveProvider({ initial, filters, children }: { initial: BillingPageSnapshot; filters: BillingFilters; children: ReactNode }) {
+  const [liveSnapshot, setSnapshot] = useState(initial);
+  const snapshot = initial.transactions === null ? initial : liveSnapshot;
+  const page = snapshot.transactions?.page;
+  const pageSize = snapshot.transactions?.pageSize;
+  const router = useRouter();
   const requestSequence = useRef(0);
   const activeRequest = useRef<AbortController | null>(null);
   const lastInitial = useRef(initial);
@@ -57,10 +67,16 @@ export function BillingLiveProvider({ initial, filters, children }: { initial: B
 
   const reconcile = useCallback(async () => {
     cancelPending();
+    // The canonical endpoint requires a valid range. After an unrelated write
+    // refresh the page's independent aggregates without asking for ledger rows.
+    if (page === undefined || pageSize === undefined) {
+      router.refresh();
+      return;
+    }
     const sequence = requestSequence.current;
     const controller = new AbortController();
     activeRequest.current = controller;
-    const query = queryFor(filters, snapshot.transactions.page, snapshot.transactions.pageSize);
+    const query = queryFor(filters, page, pageSize);
     try {
       const response = await fetch(`/api/v1/billing-view?${query.toString()}`, { cache: 'no-store', signal: controller.signal });
       if (!response.ok) throw new Error(`Billing reconciliation failed: HTTP ${response.status}`);
@@ -74,13 +90,13 @@ export function BillingLiveProvider({ initial, filters, children }: { initial: B
     } finally {
       if (activeRequest.current === controller) activeRequest.current = null;
     }
-  }, [cancelPending, filters, snapshot.transactions.page, snapshot.transactions.pageSize]);
+  }, [cancelPending, filters, page, pageSize, router]);
 
   // A same-URL refresh from another control can deliver new server props while
   // this client provider survives. Read the canonical view again rather than
   // copying an RSC payload that may have completed before a local mutation.
   useEffect(() => {
-    if (lastInitial.current === initial) return;
+    if (lastInitial.current === initial || initial.transactions === null) return;
     lastInitial.current = initial;
     void reconcile().catch(() => toast.show(t('refreshError'), 'warn'));
   }, [initial, reconcile, t, toast]);
@@ -97,5 +113,6 @@ export function useBillingLive(): BillingLiveContextValue {
 export function BillingPageSub({ period }: { period: string }) {
   const t = useTranslations('BillingPage');
   const { snapshot } = useBillingLive();
+  if (snapshot.transactions === null) return null;
   return <div className="sub">{t('sub', { count: snapshot.transactions.total, period })}</div>;
 }

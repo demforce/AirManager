@@ -3,7 +3,7 @@ import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { redirect } from '@/i18n/navigation';
 import { buildExportHref } from '@/lib/export-href';
 import type { BookTypeDto } from '@/lib/schemas/transactions';
-import { projectBillingCompensation, projectBillingNegativeBalances } from '@/lib/billing-live';
+import { billingPeriodIsInverted, projectBillingCompensation, projectBillingNegativeBalances } from '@/lib/billing-live';
 import { formatDateOnly } from '@/lib/time';
 import { hasPermission } from '@/server/auth/rbac';
 import { getSessionActor } from '@/server/auth/session';
@@ -91,17 +91,21 @@ export default async function BillingPage({ params, searchParams }: PageProps) {
   const transactionFilters = { from: dateFrom, to: dateTo, personQuery, bookType: bookTypeParam, categoryId };
   const txQuery = { ...transactionFilters, pageSize: TX_PAGE_SIZE, unattributed };
   let page = Math.max(1, Number.parseInt(sp.page ?? '1', 10) || 1);
-  let result = await listTransactions(actor, { ...txQuery, page });
-  const lastPage = Math.max(1, Math.ceil(result.total / TX_PAGE_SIZE));
-  if (page > lastPage) {
-    page = lastPage;
-    result = await listTransactions(actor, { ...txQuery, page });
+  // An older bookmark can contain inverted dates. Keep its filters editable until
+  // corrected rather than querying a different period or reporting a false count.
+  let result = billingPeriodIsInverted(dateFrom, dateTo) ? null : await listTransactions(actor, { ...txQuery, page });
+  if (result) {
+    const lastPage = Math.max(1, Math.ceil(result.total / TX_PAGE_SIZE));
+    if (page > lastPage) {
+      page = lastPage;
+      result = await listTransactions(actor, { ...txQuery, page });
+    }
   }
 
   const displayLocale: 'it' | 'en' = locale === 'en' ? 'en' : 'it';
   const t = await getTranslations('BillingPage');
 
-  const exportHref = buildExportHref('/api/v1/transactions', {
+  const exportHref = result && buildExportHref('/api/v1/transactions', {
     ...transactionFilters,
     unattributed: unattributed ? 'true' : undefined,
   }, locale);
@@ -197,7 +201,6 @@ export default async function BillingPage({ params, searchParams }: PageProps) {
           exportMenu: { label: t('exportMenu.label'), xlsLabel: t('exportMenu.xlsLabel'), pdfLabel: t('exportMenu.pdfLabel') },
           table: {
             cardTitle: t('table.cardTitle'),
-            shown: t('table.shown', { shown: result.items.length, total: result.total }),
             date: t('table.date'),
             pilot: t('table.pilot'),
             type: t('table.type'),

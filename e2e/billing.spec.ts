@@ -708,3 +708,29 @@ test.describe('Billing date range', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
   });
 });
+
+test('Billing date range — an inverted bookmarked period waits for correction before listing or exporting', async ({ page }) => {
+  await loginExpectingDashboard(page, ADMIN_EMAIL);
+  await gotoBilling(page, { dateFrom: '2026-12-01', dateTo: '2026-11-30', bookType: 'DEPOSIT' });
+  await expect(page.getByTestId('billing-filter-date-from')).toHaveValue('2026-12-01');
+  await expect(page.getByTestId('billing-filter-date-to')).toHaveAccessibleDescription('La data iniziale non può essere successiva a quella finale.');
+  await expect(page.getByTestId('export-menu-trigger')).toHaveCount(0);
+  await expect(page.getByTestId('billing-empty')).toHaveCount(0);
+  await expect(page.locator('.page-head')).not.toContainText('0 transazioni');
+  await expect(page.getByTestId('billing-panel-result')).toBeVisible();
+  await page.getByTestId('billing-filter-booktype').selectOption('COST');
+  await expect(page).toHaveURL(/dateFrom=2026-12-01&dateTo=2026-11-30&bookType=COST/);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByTestId('mobile-billing-list')).toContainText('La data iniziale non può essere successiva a quella finale.');
+  await expect(page.getByTestId('mobile-billing-empty')).toHaveCount(0);
+  await page.getByTestId('mobile-billing-filters-button').click();
+  await expect(page.getByTestId('billing-filter-date-from-mobile')).toHaveValue('2026-12-01');
+  await page.getByTestId('billing-filter-date-from-mobile').fill('2026-11-01');
+  await page.getByTestId('mobile-billing-filters-apply').click();
+  await expect(page).toHaveURL(/dateFrom=2026-11-01&dateTo=2026-11-30&bookType=COST/);
+  await expect(page.locator('.page-head')).toContainText('01/11/2026');
+  await page.getByTestId('export-menu-trigger').click();
+  await expect(page.getByTestId('export-menu-pdf')).toHaveAttribute('href', /from=2026-11-01&to=2026-11-30/);
+  await expect(page.getByTestId('export-menu-xls')).toHaveAttribute('href', /from=2026-11-01&to=2026-11-30&bookType=COST/);
+});
