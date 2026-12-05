@@ -10,6 +10,7 @@ vi.mock('@/server/db/prisma', () => ({
   prisma: {
     $queryRaw: vi.fn(async () => [{ epochMs: Date.now() }]),
     credentialMail: { findFirst: vi.fn(), count: vi.fn(async () => 0), updateMany: vi.fn(), create: vi.fn(async () => ({ id: 'resend' })) },
+    mailChannel: { findUniqueOrThrow: vi.fn() },
     authToken: { updateMany: vi.fn() },
     user: {
       findUnique: vi.fn(),
@@ -30,6 +31,12 @@ vi.mock('./credential-mail.service', async (original) => ({
   enqueueCredential: vi.fn(),
 }));
 
+vi.mock('./account-mailbox', async (original) => ({
+  ...await original<typeof import('./account-mailbox')>(),
+  accountMailboxUncontested: vi.fn(),
+}));
+
+const { accountMailboxUncontested } = await import('./account-mailbox');
 const { prisma } = await import('@/server/db/prisma');
 const { enqueueCredential } = await import('./credential-mail.service');
 const { createUser, resendInvite, updateUser } = await import('./users.service');
@@ -115,6 +122,39 @@ describe('users.service (story 1.4 — users.manage RBAC + create/update/resend)
         id: { not: 'last-admin' }, isActive: true, roles: { has: 'ADMIN' },
       });
       expect(updateMock).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); vi.stubEnv('AIRMANAGER_EMAIL_TRIAL','0'); }
+  });
+
+  it.each([
+    { paused: true, fallback: false, allowed: false },
+    { paused: false, fallback: false, allowed: true },
+    { paused: true, fallback: true, allowed: true },
+  ])('checks trial succession with login links paused=$paused and password fallback=$fallback', async ({ paused, fallback, allowed }) => {
+    const db = 'postgresql://fixture@localhost:55410/airmanager_test';
+    vi.stubEnv('AIRMANAGER_EMAIL_TRIAL', '1');
+    vi.stubEnv('DATABASE_URL', db);
+    vi.stubEnv('TEST_DATABASE_URL', db);
+    vi.stubEnv('APP_URL', 'http://localhost:3000');
+    try {
+      userFindUnique.mockResolvedValue({ ...SELECTED_USER, roles: ['ADMIN'] });
+      userUpdate.mockResolvedValue(SELECTED_USER);
+      const email = 'successor@fixture.invalid';
+      const linkOnly = { email, isActive: true, roles: ['ADMIN'], passwordHash: null, emailVerification: { email, verifiedAt: new Date() } };
+      const rows = vi.mocked(prisma.user.findMany) as unknown as { mockResolvedValue(v: UserFixture[]): void };
+      rows.mockResolvedValue([{ ...linkOnly, id: 'link' }, ...(fallback ? [{
+        ...linkOnly, id: 'offline', email: 'offline@fixture.invalid', emailVerification: null, passwordHash: 'fixture-set',
+      }] : [])]);
+      const channel = vi.mocked(prisma.mailChannel.findUniqueOrThrow);
+      (channel as unknown as { mockResolvedValue(v: {loginLinksPaused: boolean}): void }).mockResolvedValue({ loginLinksPaused: paused });
+      // Mailbox ownership is uncontested in all three cases.
+      vi.mocked(accountMailboxUncontested).mockResolvedValue(true);
+      const result = updateUser(adminActor(), 'current', { roles: ['PILOT'] });
+      if (allowed) {
+        await expect(result).resolves.toMatchObject({ roles: ['PILOT'] });
+      } else {
+        await expect(result).rejects.toThrow(ConflictError);
+        expect(updateMock).not.toHaveBeenCalled();
+      }
     } finally { vi.unstubAllEnvs(); vi.stubEnv('AIRMANAGER_EMAIL_TRIAL','0'); }
   });
 

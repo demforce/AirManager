@@ -5,6 +5,7 @@ import type { CreateUserInput, UpdateUserInput } from '@/lib/schemas/users';
 import { authorize, type Actor } from '@/server/auth/rbac';
 import { credentialEligible, emailTrialEnabled, verifiedTrialAddress } from '@/server/auth/email-trial-policy';
 import { prisma } from '@/server/db/prisma';
+import { lockLoginRequests } from './access-security';
 import { accountMailboxUncontested, assertContactAvailable, lockMailboxWrites } from './account-mailbox';
 import { databaseNow, enqueueCredential, lockMailAccount, revokeAccountCredentials } from './credential-mail.service';
 export { resendInvite } from './credential-mail.service';
@@ -151,12 +152,16 @@ async function hasOtherActiveAdmin(db: Prisma.TransactionClient, id: string, tri
   const candidates = await db.user.findMany({ where, select: {
     id: true, email: true, isActive: true, roles: true, passwordHash: true, emailVerification: true,
   } });
-  for (const user of candidates) {
-    // Password sign-in looks up the normalized email by exact equality, including after the trial is disabled.
-    const loginEmail = loginSchema.shape.email.safeParse(user.email);
-    if (loginEmail.data !== user.email) continue;
-    if (user.passwordHash && (!user.emailVerification || verifiedTrialAddress(user))) return true;
-    if (trial && credentialEligible(user, 'LOGIN_LINK') && await accountMailboxUncontested(db, user.id, user.email)) return true;
+  // Password sign-in looks up the normalized email by exact equality, including after the trial is disabled.
+  const passwordReady = candidates.some(user => user.passwordHash && (!user.emailVerification || verifiedTrialAddress(user))
+    && loginSchema.shape.email.safeParse(user.email).data === user.email);
+  if (passwordReady) return true;
+  const linkCandidates = trial ? candidates.filter(user => credentialEligible(user, 'LOGIN_LINK')) : [];
+  if (!linkCandidates.length) return false;
+  const channel = await db.mailChannel.findUniqueOrThrow({ where: { id: 1 }, select: { loginLinksPaused: true } });
+  if (channel.loginLinksPaused) return false;
+  for (const user of linkCandidates) {
+    if (await accountMailboxUncontested(db, user.id, user.email)) return true;
   }
   return false;
 }
@@ -166,6 +171,7 @@ export async function updateUser(actor: Actor, id: string, patch: UpdateUserInpu
   authorize(actor, 'users.manage');
 
   const trial = emailTrialEnabled();
+  const removesAccess = patch.isActive === false || (patch.roles !== undefined && !patch.roles.includes('ADMIN'));
   async function apply(db: Prisma.TransactionClient) {
     const existing = await db.user.findUnique({ where: { id } });
     if (!existing) throw new NotFoundError('User not found.');
@@ -173,8 +179,7 @@ export async function updateUser(actor: Actor, id: string, patch: UpdateUserInpu
       throw new ConflictError('Confirmation of the registered mailbox is required to reactivate access.', undefined, 'REACTIVATION_REQUIRED');
     }
     if (patch.personId != null) await assertPersonAvailable(patch.personId, id, db);
-    const losesAdmin = existing.isActive && existing.roles.includes('ADMIN') &&
-      (patch.isActive === false || (patch.roles !== undefined && !patch.roles.includes('ADMIN')));
+    const losesAdmin = removesAccess && existing.isActive && existing.roles.includes('ADMIN');
     if (losesAdmin && !await hasOtherActiveAdmin(db, id, trial)) {
       throw new ConflictError('Cannot deactivate or demote the last active admin.');
     }
@@ -191,7 +196,7 @@ export async function updateUser(actor: Actor, id: string, patch: UpdateUserInpu
       where: { id },
       data: {
         ...patch,
-        ...((patch.isActive === false || (patch.roles && !patch.roles.includes('ADMIN'))) && {
+        ...(removesAccess && {
           adminPasswordVersion: { increment: 1 },
         }),
         ...((personChanges || suspending) && { tokenVersion: { increment: 1 } }),
@@ -207,6 +212,8 @@ export async function updateUser(actor: Actor, id: string, patch: UpdateUserInpu
   try {
     if (trial || patch.roles !== undefined || patch.isActive !== undefined) {
       const updated = await prisma.$transaction(async tx => {
+        // Pause and login issuance take this lock before any account rows.
+        if (trial && removesAccess) await lockLoginRequests(tx);
         // Serialize membership decisions before reading either the current admin or potential successors.
         await lockMailboxWrites(tx);
         if (trial) await lockMailAccount(tx, id);
