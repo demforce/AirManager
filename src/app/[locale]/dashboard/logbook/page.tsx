@@ -158,6 +158,7 @@ export default async function LogbookPage({ params, searchParams }: PageProps) {
   const items = flightsResult.items.map((flight) => ({
     ...flight,
     createdAt: flight.createdAt.toISOString(),
+    updatedAt: flight.updatedAt.toISOString(),
     takeoffAt: flight.takeoffAt ? flight.takeoffAt.toISOString() : null,
     landingAt: flight.landingAt ? flight.landingAt.toISOString() : null,
     // Same ISO-serialize treatment as the other `Date` fields (API data, never shown — A10).

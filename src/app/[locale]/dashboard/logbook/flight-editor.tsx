@@ -591,6 +591,7 @@ export function FlightEditor({
     }
 
     const body = {
+      ...(correctingFlight && { expectedUpdatedAt: correctingFlight.updatedAt }),
       aircraftId,
       personId,
       instructorPersonId: instructorPersonId === '' ? undefined : instructorPersonId,
@@ -659,6 +660,7 @@ export function FlightEditor({
       }
       if (isCorrecting && response.status === 409 && blockedBody?.error?.code === 'FLIGHT_MODIFIED_CONCURRENTLY') {
         setFormError(labels.concurrentEditError);
+        onMutated();
         return;
       }
       if (isCorrecting && response.status === 409) {
@@ -737,6 +739,11 @@ export function FlightEditor({
       } | null;
       if (response.status === 409 && errorBody?.error?.code === 'FLIGHT_OVERLAP') {
         closeRequirementsWithError(overlapMessage(errorBody.error.details));
+        return;
+      }
+      if (isCorrecting && response.status === 409 && errorBody?.error?.code === 'FLIGHT_MODIFIED_CONCURRENTLY') {
+        closeRequirementsWithError(labels.concurrentEditError);
+        onMutated();
         return;
       }
       if (isCorrecting && response.status === 404) {

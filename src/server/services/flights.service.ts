@@ -3,7 +3,7 @@ import { Prisma, type AircraftPriceCategory, type FlightType } from '@/generated
 import { paginate, paginationOffset, type PaginatedResult } from '@/lib/api/pagination';
 import { parseDateOnlyUtc, toDateOnlyString } from '@/lib/date-only';
 import { centsForMinutes } from '@/lib/money';
-import type { ListFlightsQuery, RegisterFlightInput } from '@/lib/schemas/flights';
+import type { ListFlightsQuery, RegisterFlightInput, UpdateFlightInput } from '@/lib/schemas/flights';
 import { APP_TIMEZONE, formatMinutes } from '@/lib/time';
 import { dateOnlyInZone, todayDateOnlyUtcInZone } from '@/lib/zoned-time';
 import { authorize, hasPermission, type Actor } from '@/server/auth/rbac';
@@ -178,6 +178,7 @@ export type FlightListItem = {
   /** Story 5.4 — CONDITIONAL: present only when the caller has `people.read` (ADMIN-only), same pattern as `AccountStatementItem` (3.2). */
   actorEmail?: string;
   createdAt: Date;
+  updatedAt: Date;
   /** Story 19.9 (A10) — the silent stamp of a deroga: set ONLY when the registration or the edit derogated `REQUIREMENTS_NOT_MET` with `force`, `null` otherwise. API data, never shown in the UI. */
   forcedAt: Date | null;
 };
@@ -217,6 +218,7 @@ const FLIGHT_SELECT = {
   instructorRateCentsPerHour: true,
   instructorAmountCents: true,
   createdAt: true,
+  updatedAt: true,
   // `forcedByUserId` deliberately NOT selected (same omission as `Booking`'s
   // own `BOOKING_SELECT`): the DTO only carries "was this derogated".
   forcedAt: true,
@@ -245,6 +247,7 @@ type SelectedFlight = {
   instructorRateCentsPerHour: number | null;
   instructorAmountCents: number | null;
   createdAt: Date;
+  updatedAt: Date;
   forcedAt: Date | null;
   aircraft: { id: string; registration: string };
   person: { id: string; firstName: string; lastName: string };
@@ -300,6 +303,7 @@ function toListItem(flight: SelectedFlight, includeActorEmail: boolean): FlightL
     },
     ...(includeActorEmail ? { actorEmail: flight.actorUser.email } : {}),
     createdAt: flight.createdAt,
+    updatedAt: flight.updatedAt,
     forcedAt: flight.forcedAt,
   };
 }
@@ -1210,6 +1214,12 @@ export async function deleteFlight(actor: Actor, flightId: string): Promise<void
   });
 }
 
+function assertFlightVersion(actual: Date, expectedMillis: number): void {
+  if (actual.getTime() !== expectedMillis) {
+    throw new ConflictError('The flight was modified concurrently: reload it and retry.', undefined, 'FLIGHT_MODIFIED_CONCURRENTLY');
+  }
+}
+
 /**
  * Edits a flight in place (story 19.6, P3 — R-19-c; AD-4): the SAME `Flight`
  * row and the SAME `FLIGHT_CHARGE` movement are rewritten, nothing is created.
@@ -1252,7 +1262,7 @@ export async function deleteFlight(actor: Actor, flightId: string): Promise<void
  * when the band worsened, `balanceAlert` = `hasNegativeBalanceAlert(before,
  * after)` — the same rule as `registerFlight`.
  */
-export async function updateFlight(actor: Actor, flightId: string, input: RegisterFlightInput): Promise<RegisterFlightResult> {
+export async function updateFlight(actor: Actor, flightId: string, input: UpdateFlightInput): Promise<RegisterFlightResult> {
   authorize(actor, 'flights.manage');
 
   const original = await prisma.flight.findUnique({
@@ -1274,6 +1284,9 @@ export async function updateFlight(actor: Actor, flightId: string, input: Regist
     throw new NotFoundError('Flight not found.');
   }
 
+  const expectedMillis = input.expectedUpdatedAt === undefined ? original.updatedAt.getTime() : Date.parse(input.expectedUpdatedAt);
+  assertFlightVersion(original.updatedAt, expectedMillis);
+
   const { resolved, write } = await resolveFlightInput(actor, input, original.flightType, {
     id: flightId,
     aircraftId: original.aircraftId,
@@ -1294,11 +1307,7 @@ export async function updateFlight(actor: Actor, flightId: string, input: Regist
     if (lockedFlight.length === 0) {
       throw new NotFoundError('Flight not found.');
     }
-    // Review F3: `updateFlight` is the only writer of a Flight row after its
-    // creation (under this same lock), and every write bumps `updatedAt`.
-    if (lockedFlight[0]!.updatedAt.getTime() !== original.updatedAt.getTime()) {
-      throw new ConflictError('The flight was modified concurrently: reload it and retry.', undefined, 'FLIGHT_MODIFIED_CONCURRENTLY');
-    }
+    assertFlightVersion(lockedFlight[0]!.updatedAt, expectedMillis);
 
     const aircraftIds = Array.from(new Set([lockedFlight[0]!.aircraftId, resolved.aircraft.id]));
     const lockedAircraft = await tx.$queryRaw<Array<{ id: string }>>`
@@ -1333,7 +1342,12 @@ export async function updateFlight(actor: Actor, flightId: string, input: Regist
 
     const updated = await tx.flight.update({
       where: { id: flightId },
-      data: { ...write.flightData, ...(forceStamp ?? {}) },
+      data: {
+        ...write.flightData,
+        ...(forceStamp ?? {}),
+        // The millisecond edit version must advance even for same-tick updates.
+        updatedAt: new Date(Math.max(Date.now(), expectedMillis + 1)),
+      },
       select: FLIGHT_SELECT,
     });
     await tx.accountMovement.update({

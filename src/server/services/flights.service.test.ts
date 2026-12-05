@@ -252,6 +252,7 @@ const CREATED_FLIGHT_ROW = {
   instructorRateCentsPerHour: null,
   instructorAmountCents: null,
   createdAt: new Date('2020-01-15T10:00:00.000Z'),
+  updatedAt: new Date('2020-01-15T10:00:00.000Z'),
   aircraft: { id: 'aircraft_1', registration: 'I-ABCD' },
   person: { id: 'person_1', firstName: 'Mario', lastName: 'Rossi' },
   instructorProfile: null,
@@ -1689,6 +1690,7 @@ describe('flights.service (story 5.1 — flight logging with automatic charges, 
       await updateFlight(adminActor(), 'flight_orig', UPDATE_INPUT);
 
       expect(updatedFlightData()).toEqual({
+        updatedAt: expect.any(Date),
         aircraftId: 'aircraft_1',
         personId: 'person_1',
         instructorProfileId: null,
@@ -1765,6 +1767,24 @@ describe('flights.service (story 5.1 — flight logging with automatic charges, 
       expect(queryRawMock).toHaveBeenCalledTimes(1);
       expect(flightUpdateMock).not.toHaveBeenCalled();
       expect(accountMovementUpdateMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects the version of an already stale editor before re-evaluating requirements or touching the charge', async () => {
+      const input = { ...UPDATE_INPUT, expectedUpdatedAt: '2020-01-15T11:59:59.999Z' };
+      await expect(updateFlight(adminActor(), 'flight_orig', input)).rejects.toMatchObject({ code: 'FLIGHT_MODIFIED_CONCURRENTLY' });
+      expect(transactionMock).not.toHaveBeenCalled();
+      expect(flightUpdateMock).not.toHaveBeenCalled();
+      expect(accountMovementUpdateMock).not.toHaveBeenCalled();
+    });
+
+    it('advances the edit version even when two writes fit in the same millisecond', async () => {
+      const now = vi.spyOn(Date, 'now').mockReturnValue(LOCKED_FLIGHT.updatedAt.getTime());
+      try {
+        await updateFlight(adminActor(), 'flight_orig', { ...UPDATE_INPUT, expectedUpdatedAt: LOCKED_FLIGHT.updatedAt.toISOString() });
+        expect(updatedFlightData().updatedAt).toEqual(new Date(LOCKED_FLIGHT.updatedAt.getTime() + 1));
+      } finally {
+        now.mockRestore();
+      }
     });
 
     it('an aircraft gone under the lock answers 404 and writes nothing (AC 13)', async () => {

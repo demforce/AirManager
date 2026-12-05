@@ -432,28 +432,55 @@ test.describe('Flight delete and edit in place (Story 19.6, P2/P3 — R-19-c)', 
     expect(account.balanceCents).toBe(5000);
   });
 
-  test('edit (desktop): a 409 FLIGHT_MODIFIED_CONCURRENTLY says another user changed the flight, not the manual-rettifica sentence (review F3)', async ({ page }) => {
+  test('edit (desktop): two tabs keep the first correction and charge when the second confirms a stale warning', async ({ page, context }) => {
     await loginExpectingDashboard(page, ADMIN_EMAIL);
-    const aircraft = await createAircraftWithRate(page, 12000);
+    const aircraft = await createAircraftWithRate(page, 6000);
     const pilot = await createPilotPerson(page);
-    expect((await page.request.post('/api/v1/flights', { data: flightBody(aircraft.id, pilot.personId, PAST_DATE, 60) })).status()).toBe(201);
+    const registered = await page.request.post('/api/v1/flights', { data: flightBody(aircraft.id, pilot.personId, PAST_DATE, 30) });
+    expect(registered.status()).toBe(201);
+    const { flight } = await registered.json() as { flight: { id: string } };
+    const [charge] = (await readAccount(page, pilot.personId)).flightCharges;
+    expect(charge!.amountCents).toBe(-3000);
 
-    await page.goto(`/it/dashboard/logbook?aircraftId=${aircraft.id}`);
-    await expect(page).toHaveURL(/aircraftId=/);
-    await page.getByTestId('flight-row').filter({ hasText: aircraft.registration }).getByTestId('flight-correct-action').click();
-    await expect(page.locator('.so-title')).toHaveText('Modifica volo');
-    // The race itself lives inside the server (pre-read vs Flight lock) and is
-    // proved by the unit tests; here only the editor's answer to its 409.
-    await page.route('**/api/v1/flights/*', (route) =>
-      route.request().method() === 'PUT'
-        ? route.fulfill({
-            status: 409,
-            contentType: 'application/json',
-            body: JSON.stringify({ error: { code: 'FLIGHT_MODIFIED_CONCURRENTLY', message: 'The flight was modified concurrently: reload it and retry.' } }),
-          })
-        : route.continue(),
-    );
-    await page.getByRole('button', { name: 'Salva modifiche' }).click();
-    await expect(page.getByTestId('flight-form-error')).toHaveText('Il volo è stato modificato da un altro utente nel frattempo: ricaricalo e riprova.');
+    const other = await context.newPage();
+    const logbook = `/it/dashboard/logbook?aircraftId=${aircraft.id}`;
+    for (const tab of [page, other]) {
+      await tab.goto(logbook);
+      await tab.getByTestId('flight-correct-action').click();
+      await expect(tab.locator('.so-title')).toHaveText('Modifica volo');
+    }
+    const save = (tab: Page) => tab.getByRole('button', { name: 'Salva modifiche' }).click();
+    await other.getByLabel('Atterraggi', { exact: true }).fill('2');
+    await save(other);
+    await expect(other.getByTestId('requirements-warning')).toBeVisible();
+
+    await page.getByLabel('Ora decollo').fill('10:00');
+    await page.getByLabel('Ora atterraggio').fill('11:00');
+    await save(page);
+    await submitPastRequirements(page);
+    await expect(page.getByTestId('flight-result-total')).toHaveText(/^60,00\s€$/);
+
+    const expectStale = async (submit: () => Promise<void>) => {
+      const response = other.waitForResponse((res) => res.url().endsWith(`/api/v1/flights/${flight.id}`) && res.request().method() === 'PUT');
+      await submit();
+      const result = await response;
+      expect(result.status()).toBe(409);
+      expect((await result.json()).error.code).toBe('FLIGHT_MODIFIED_CONCURRENTLY');
+      await expect(other.getByTestId('flight-form-error')).toContainText('ricaricalo e riprova');
+    };
+    await expectStale(() => submitPastRequirements(other));
+    await expectStale(() => save(other));
+    expect((await readAccount(page, pilot.personId)).flightCharges).toEqual([{ ...charge, amountCents: -6000 }]);
+
+    await other.reload();
+    await other.getByTestId('flight-correct-action').click();
+    await expect(other.getByLabel('Atterraggi', { exact: true })).toHaveValue('1');
+    await expect(other.getByTestId('flight-computed-duration')).toHaveText('1:00');
+    await other.getByLabel('Atterraggi', { exact: true }).fill('2');
+    await save(other);
+    await submitPastRequirements(other);
+    await expect(other.getByTestId('flight-result-total')).toHaveText(/^60,00\s€$/);
+    expect(await listAircraftFlights(other, aircraft.id)).toMatchObject([{ id: flight.id, minutes: 60, landings: 2 }]);
+    expect((await readAccount(other, pilot.personId)).flightCharges).toEqual([{ ...charge, amountCents: -6000 }]);
   });
 });
