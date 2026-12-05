@@ -72,6 +72,12 @@ type SheetStep = 'none' | 'adjust' | 'reverse' | 'reclassify';
 /** Free-text pilot filter (story 13.5, AC 1) — `personQuery` replaces the old `SearchCombobox`-driven `personId`, same idiom as `pilots-console.tsx`'s own name filter. `bookType`/`categoryId`/`unattributed` (story Billing-2) replace the old combined `type` param. */
 export type BillingFilters = { dateFrom: string; dateTo: string; bookType: string; categoryId: string; personQuery: string; unattributed: boolean };
 
+type BillingPeriod = Pick<BillingFilters, 'dateFrom' | 'dateTo'>;
+
+function periodIsInverted({ dateFrom, dateTo }: BillingPeriod): boolean {
+  return dateFrom !== '' && dateTo !== '' && dateFrom > dateTo;
+}
+
 /**
  * Same debounce-before-navigating idiom as `pilots-console.tsx`/`fleet-console.tsx`,
  * plus the `cancel` this page needs (review 15.6 MINOR-1, re-measured here):
@@ -254,6 +260,7 @@ export function BillingConsole({
   const router = useRouter();
   const tEmpty = useTranslations('EmptyState');
   const tBilling = useTranslations('BillingPage');
+  const tPeriod = useTranslations('AccountStatementPage.period');
   const { snapshot, reconcile, cancelPending } = useBillingLive();
   const { items, page, pageSize, total } = snapshot.transactions;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -267,6 +274,9 @@ export function BillingConsole({
     void reconcile().catch(() => toast.show(tBilling('refreshError'), 'warn'));
   }
   const [filters, setFilters] = useState<BillingFilters>(initialFilters);
+  // Only an unfinished, inverted edit lives here. Navigation and exports keep the applied filters.
+  const [invalidPeriod, setInvalidPeriod] = useState<BillingPeriod | null>(null);
+  const desktopPeriod = invalidPeriod ?? filters;
   const reportPeriod = initialFilters.dateFrom && initialFilters.dateTo
     ? { from: initialFilters.dateFrom, to: initialFilters.dateTo }
     : currentMonthRange(new Date(snapshot.asOf));
@@ -309,6 +319,8 @@ export function BillingConsole({
   const [sheetMethod, setSheetMethod] = useState<PaymentMethodDto | null>(null);
   /** `null` while the panel is closed; the filter values being edited while it is open. */
   const [filterDraft, setFilterDraft] = useState<BillingFilters | null>(null);
+  const panelPeriodInvalid = filterDraft !== null && periodIsInverted(filterDraft);
+  const panelDateToRef = useRef<HTMLInputElement>(null);
   /**
    * One ref per action button and one per step's first control: the sheet moves
    * focus INTO a step when it opens and BACK to the button that opened THAT
@@ -352,6 +364,16 @@ export function BillingConsole({
     navigate(next);
   }
 
+  function handleDateChange(field: keyof BillingPeriod, value: string): void {
+    const next = { dateFrom: desktopPeriod.dateFrom, dateTo: desktopPeriod.dateTo, [field]: value };
+    if (periodIsInverted(next)) {
+      setInvalidPeriod(next);
+      return;
+    }
+    setInvalidPeriod(null);
+    handleFilterChange(next);
+  }
+
   const debouncedPersonQuery = useDebouncedCallback((value: string) => {
     handleFilterChange({ personQuery: value });
   }, 400);
@@ -363,6 +385,7 @@ export function BillingConsole({
 
   function handleReset(replace = false): void {
     const cleared: BillingFilters = { dateFrom: '', dateTo: '', bookType: '', categoryId: '', personQuery: '', unattributed: false };
+    setInvalidPeriod(null);
     setFilters(cleared);
     setPersonQueryInput('');
     navigate(cleared, replace);
@@ -686,6 +709,10 @@ export function BillingConsole({
   /** ONE navigation on "Applica" (AD-3) — navigating per `onChange`, as the desktop head does, would remount the console and close the panel under the reader's thumb. */
   function applyFilterDraft(): void {
     if (filterDraft === null) return;
+    if (panelPeriodInvalid) {
+      panelDateToRef.current?.focus();
+      return;
+    }
     const next = filterDraft;
     if (dismissHistoryLayerIfSameSearch(buildFilterQuery(next), dismissFilterPanel)) return;
     prepareHistoryNavigation();
@@ -757,24 +784,33 @@ export function BillingConsole({
               measured): an inline `display` cannot be overridden by a media
               query, and the phone head has to hide it. Same move `.registry-
               search` needed in 15.5 and `.logbook-filter-range` in 15.6. */}
-          <div className="filter-date-range billing-filter-range billing-filter-inpanel" title={`${labels.filters.dateFrom} – ${labels.filters.dateTo}`}>
-            <DateInput
-              inline
-              style={{ width: 'auto', fontSize: 12 }}
-              value={filters.dateFrom}
-              onChange={(event) => handleFilterChange({ dateFrom: event.target.value })}
-              data-testid="billing-filter-date-from"
-              aria-label={labels.filters.dateFrom}
-            />
-            <span style={{ color: 'var(--ink-3)', fontSize: 12 }}>–</span>
-            <DateInput
-              inline
-              style={{ width: 'auto', fontSize: 12 }}
-              value={filters.dateTo}
-              onChange={(event) => handleFilterChange({ dateTo: event.target.value })}
-              data-testid="billing-filter-date-to"
-              aria-label={labels.filters.dateTo}
-            />
+          <div className="billing-filter-inpanel">
+            <div className="filter-date-range billing-filter-range" title={`${labels.filters.dateFrom} – ${labels.filters.dateTo}`}>
+              <DateInput
+                inline
+                style={{ width: 'auto', fontSize: 12 }}
+                value={desktopPeriod.dateFrom}
+                onChange={(event) => handleDateChange('dateFrom', event.target.value)}
+                data-testid="billing-filter-date-from"
+                aria-label={labels.filters.dateFrom}
+                aria-invalid={invalidPeriod ? true : undefined}
+                aria-describedby={invalidPeriod ? 'billing-period-error' : undefined}
+              />
+              <span style={{ color: 'var(--ink-3)', fontSize: 12 }}>–</span>
+              <DateInput
+                inline
+                style={{ width: 'auto', fontSize: 12 }}
+                value={desktopPeriod.dateTo}
+                onChange={(event) => handleDateChange('dateTo', event.target.value)}
+                data-testid="billing-filter-date-to"
+                aria-label={labels.filters.dateTo}
+                aria-invalid={invalidPeriod ? true : undefined}
+                aria-describedby={invalidPeriod ? 'billing-period-error' : undefined}
+              />
+            </div>
+            {invalidPeriod ? (
+              <p id="billing-period-error" className="fld-error" role="alert">{tPeriod('invalidRange')}</p>
+            ) : null}
           </div>
           {/* Tipo does NOT move into the panel: on the phone it is the chip
               strip below (R-15.8a-e), so the select is simply hidden — through a
@@ -1353,6 +1389,8 @@ export function BillingConsole({
               <DateInput
                 id="billing-filter-date-from-mobile"
                 value={filterDraft.dateFrom}
+                aria-invalid={panelPeriodInvalid || undefined}
+                aria-describedby={panelPeriodInvalid ? 'billing-period-error-mobile' : undefined}
                 onChange={(event) => setFilterDraft({ ...filterDraft, dateFrom: event.target.value })}
                 data-testid="billing-filter-date-from-mobile"
               />
@@ -1364,9 +1402,15 @@ export function BillingConsole({
               <DateInput
                 id="billing-filter-date-to-mobile"
                 value={filterDraft.dateTo}
+                ref={panelDateToRef}
+                aria-invalid={panelPeriodInvalid || undefined}
+                aria-describedby={panelPeriodInvalid ? 'billing-period-error-mobile' : undefined}
                 onChange={(event) => setFilterDraft({ ...filterDraft, dateTo: event.target.value })}
                 data-testid="billing-filter-date-to-mobile"
               />
+              {panelPeriodInvalid ? (
+                <p id="billing-period-error-mobile" className="fld-error" role="alert">{tPeriod('invalidRange')}</p>
+              ) : null}
             </div>
             <div className="fld">
               <label className="fld-label" htmlFor="billing-filter-category-mobile">

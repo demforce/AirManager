@@ -649,3 +649,62 @@ test.describe('Billing RBAC (Story 12.9, AC 8)', () => {
     expect((await liveView.json()).error.code).toBe('FORBIDDEN');
   });
 });
+
+test.describe('Billing date range', () => {
+  test('keeps the applied period and both exports while correcting the desktop dates', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    await gotoBilling(page, { dateFrom: '2000-01-01', dateTo: '2099-11-30', bookType: 'DEPOSIT' });
+    const from = page.getByTestId('billing-filter-date-from');
+    const to = page.getByTestId('billing-filter-date-to');
+    const exportButton = page.getByTestId('export-menu-trigger');
+    const pdf = page.getByTestId('export-menu-pdf');
+    const xls = page.getByTestId('export-menu-xls');
+    await expect(billingRows(page).first()).toBeVisible();
+    const appliedUrl = page.url();
+    const rows = await billingRows(page).allTextContents();
+
+    await from.fill('2099-12-01');
+    await expect(page.getByRole('alert').filter({ hasText: 'La data iniziale' })).toHaveText('La data iniziale non può essere successiva a quella finale.');
+    await expect(from).toHaveAccessibleDescription('La data iniziale non può essere successiva a quella finale.');
+    await expect(from).toHaveValue('2099-12-01');
+    await expect(page).toHaveURL(appliedUrl);
+    expect(await billingRows(page).allTextContents()).toEqual(rows);
+    await exportButton.click();
+    await expect(pdf).toHaveAttribute('href', /from=2000-01-01&to=2099-11-30/);
+    await expect(xls).toHaveAttribute('href', /from=2000-01-01&to=2099-11-30&bookType=DEPOSIT/);
+    await page.keyboard.press('Escape');
+
+    await to.fill('2099-12-01');
+    await expect(page).toHaveURL(/dateFrom=2099-12-01&dateTo=2099-12-01&bookType=DEPOSIT/);
+    await expect(from).not.toHaveAttribute('aria-invalid', 'true');
+    await to.fill('');
+    await expect(page).toHaveURL(/dateFrom=2099-12-01&bookType=DEPOSIT$/);
+    await exportButton.click();
+    await expect(xls).toHaveAttribute('href', /from=2099-12-01&bookType=DEPOSIT/);
+    const monthlyPdf = new URL((await pdf.getAttribute('href'))!, page.url()).searchParams;
+    expect(monthlyPdf.get('from')).toMatch(/^\d{4}-\d\d-01$/);
+    expect(monthlyPdf.get('from')).not.toBe('2099-12-01');
+    expect(monthlyPdf.get('to')?.slice(0, 7)).toBe(monthlyPdf.get('from')?.slice(0, 7));
+  });
+
+  test('keeps the phone filters open and focuses the invalid date until corrected', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    await gotoBilling(page, { dateFrom: '2026-11-01', dateTo: '2026-11-30' });
+    await page.getByTestId('mobile-billing-filters-button').click();
+    const from = page.getByTestId('billing-filter-date-from-mobile');
+    const to = page.getByTestId('billing-filter-date-to-mobile');
+    const apply = page.getByTestId('mobile-billing-filters-apply');
+    await from.fill('2026-12-01');
+    await apply.click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(to).toBeFocused();
+    await expect(to).toHaveAttribute('aria-invalid', 'true');
+    await expect(to).toHaveAccessibleDescription('La data iniziale non può essere successiva a quella finale.');
+    await expect(page).toHaveURL(/dateFrom=2026-11-01&dateTo=2026-11-30/);
+    await to.fill('2026-12-10');
+    await apply.click();
+    await expect(page).toHaveURL(/dateFrom=2026-12-01&dateTo=2026-12-10/);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+});
