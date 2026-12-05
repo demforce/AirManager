@@ -22,7 +22,7 @@ import { Icon } from '@/components/ui/icons';
 import { SlideOver } from '@/components/ui/slide-over';
 import { dismissHistoryLayer } from '@/components/ui/history-layer';
 import { SearchCombobox, type SearchComboboxOption } from '@/components/search-combobox';
-import { parseApiError } from '@/lib/api-field-errors';
+import { useTransactionErrorMessage } from '@/lib/use-transaction-error';
 import { focusFirstInvalid } from '@/lib/dom-focus';
 import { formatCents, parseCents } from '@/lib/money';
 import { useIdempotentSubmission } from '@/lib/use-idempotent-submission';
@@ -113,6 +113,7 @@ export function TransactionEditor({ open, onClose, onMutated, personOptions, cat
   const notifiedResultRef = useRef<ResultState | null>(null);
   const onMutatedRef = useRef(onMutated);
   const { submitIdempotently, submissionError } = useIdempotentSubmission();
+  const transactionErrorMessage = useTransactionErrorMessage();
   const formRef = useRef<HTMLFormElement | null>(null);
 
   useEffect(() => { onMutatedRef.current = onMutated; }, [onMutated]);
@@ -202,8 +203,7 @@ export function TransactionEditor({ open, onClose, onMutated, personOptions, cat
     setSubmitting(false);
 
     if (!response.ok) {
-      const { code } = await parseApiError(response);
-      setFormError(code === 'EFFECTIVE_DATE_IN_FUTURE' ? labels.futureDateError : response.status === 409 ? labels.conflictError : labels.genericError);
+      setFormError(await transactionErrorMessage(response, labels));
       return;
     }
 

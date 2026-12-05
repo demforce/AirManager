@@ -37,6 +37,8 @@ export async function bootstrapFixture(db: PrismaClient, settings: NodeJS.Proces
         identity[0].elevated || identity[0].marker !== 'AirManager private demo synthetic only')
       throw new Error('Disposable database identity or operator marker mismatch.');
     if (await tx.user.count() || await tx.person.count()) throw new Error('The fixture requires empty user and person tables.');
+    // The demo does not run the ordinary seed. Respect an existing category's active state.
+    await tx.cashCategory.upsert({ where: { name: 'Ricariche' }, create: { name: 'Ricariche' }, update: {} });
     for (const [index, { role, email, passwordHash }] of hashes.entries()) {
       await tx.user.create({ data: {
         email, passwordHash, roles: [role], isActive: true,

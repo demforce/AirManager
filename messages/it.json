@@ -14,6 +14,9 @@
     "empty": "Nessun risultato.",
     "failed": "Ricerca non riuscita. Riprova."
   },
+  "CashTopUp": {
+    "categoryUnavailable": "Ricarica non registrata. In Impostazioni → Categorie di cassa, crea o riattiva la categoria «Ricariche», salva e poi registra la ricarica."
+  },
   "IdempotentSubmission": {
     "inProgress": "Operazione in corso. Attendi qualche secondo, poi riprova senza cambiare i dati.",
     "uncertain": "Non è arrivata la conferma. L’operazione potrebbe essere già stata registrata. Riprova senza cambiare i dati per verificarne l’esito.",

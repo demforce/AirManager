@@ -14,6 +14,9 @@
     "empty": "No results.",
     "failed": "Search failed. Try again."
   },
+  "CashTopUp": {
+    "categoryUnavailable": "Top-up not recorded. In Settings → Cash categories, create or reactivate the category named “Ricariche”, save, then record the top-up."
+  },
   "IdempotentSubmission": {
     "inProgress": "This operation is still in progress. Wait a few seconds, then retry without changing the details.",
     "uncertain": "No confirmation arrived. The operation may already have been recorded. Retry without changing the details to check the outcome.",

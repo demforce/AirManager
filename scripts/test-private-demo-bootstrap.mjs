@@ -20,15 +20,22 @@ test('three independent synthetic principals, one successful bootstrap, no mail 
   try {
     await assert.rejects(bootstrapFixture(db, { DEMO_BOOTSTRAP_ACCOUNTS: JSON.stringify([entries[0], entries[0], entries[2]]) }), /distinct/);
     assert.equal(await db.user.count(), 0);
+    // Run on clean installations and on installations with an operator-configured category.
+    const priorCategory = await db.cashCategory.findUnique({ where: { name: 'Ricariche' } });
     const results = await Promise.allSettled([bootstrapFixture(db, vars), bootstrapFixture(db, vars)]);
     assert.deepEqual(results.map(x => x.status).sort(), ['fulfilled', 'rejected']);
+    const category = await db.cashCategory.findUniqueOrThrow({ where: { name: 'Ricariche' } });
+    assert.equal(category.isActive, priorCategory?.isActive ?? true);
+    if (priorCategory) assert.equal(category.id, priorCategory.id);
     const accounts = await db.user.findMany({ orderBy: { email: 'asc' }, include: { emailVerification: true } });
     assert.deepEqual(accounts.map(u => u.roles), [['ADMIN'], ['STUDENT'], ['STUDENT']]);
     assert.ok(accounts.every(u => u.isActive && !u.emailVerification));
     for (const [index, { password }] of entries.entries()) {
       assert.equal(await verifyPassword(accounts[index].passwordHash, password), true);
     }
+    await db.cashCategory.update({ where: { id: category.id }, data: { isActive: false } });
     await assert.rejects(bootstrapFixture(db, vars), /empty/);
+    assert.equal((await db.cashCategory.findUniqueOrThrow({ where: { id: category.id } })).isActive, false);
     assert.equal(await db.user.count(), 3);
     assert.equal(await db.credentialMail.count(), 0);
   } finally {
