@@ -862,7 +862,7 @@ describe('exportFlightsPdf (story 10.2, AC 2/3/4; story 11.3, AC 3/4 — compact
     const timesColumn = props.columns.find((c) => c.header === 'Orari')!;
     expect(timesColumn.value(row1)).toBe('11:00 – 12:00'); // 09:00Z–10:00Z -> CEST +2 (spaced dash, AC 3: wrap point)
     expect(timesColumn.value(row2)).toBe('');
-    const movementsColumn = props.columns.find((c) => c.header === 'Decolli/Atterraggi')!;
+    const movementsColumn = props.columns.find((c) => c.header === 'Decolli / Atterraggi')!;
     expect(movementsColumn.value(row1)).toBe('1 / 2');
     expect(movementsColumn.value(row2)).toBe('1 / 1');
     const picColumn = props.columns.find((c) => c.header === 'PIC')!;

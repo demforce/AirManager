@@ -626,27 +626,20 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
   const t = createTranslator({ locale, messages, namespace: 'FlightsPage' });
   const flightTypeLabels = { private: t('form.flightTypes.private'), school: t('form.flightTypes.school') };
 
-  // Story 11.3 (AC 3): relative `width` weights, NOT equal `flex:1` anymore —
-  // found via the real-PDF render check (Dev Notes, T3): with 12 equal
-  // columns (up from 9 pre-11.3) an unbreakable token wider than its column
-  // — a bare `DD/MM/YYYY` date, an aircraft registration, react-pdf cannot
-  // hyphenate either — silently overflows into the next column instead of
-  // wrapping. Weights below give the widest content (date, aircraft, route,
-  // person/instructor/PIC names) more room, borrowed from columns that are
-  // always short (duration `H:MM`, movements `N / N`); declared deviation
-  // from equal-flex (Dev Notes explicitly allows this "SOLO se la verifica
-  // leggibilità lo impone").
+  // A4 portrait has 523 pt of table width. These weights leave room for the
+  // longest IT/EN header word at 9 pt, a full date and common airfield names.
   const columns: PdfColumn<(typeof result.items)[number]>[] = [
-    { header: t('list.table.date'), value: (row) => formatDateOnly(row.flightDate, locale), width: 1.4 },
-    { header: t('list.table.aircraft'), value: (row) => row.aircraft.registration, width: 1.3 },
-    { header: t('list.table.person'), value: (row) => `${row.person.lastName} ${row.person.firstName}`, width: 1.1 },
+    { header: t('list.table.date'), value: (row) => formatDateOnly(row.flightDate, locale), width: 54 },
+    { header: t('list.table.aircraft'), value: (row) => row.aircraft.registration, width: 44 },
+    { header: t('list.table.person'), value: (row) => `${row.person.lastName} ${row.person.firstName}`, width: 44 },
     {
       header: t('list.table.instructor'),
       value: (row) => (row.instructor ? `${row.instructor.lastName} ${row.instructor.firstName}` : ''),
-      width: 1.1,
+      width: 51,
     },
     {
       header: t('list.table.type'),
+      width: 41,
       value: (row) => flightTypeLabel(row.flightType, flightTypeLabels) + (row.isSolo ? ` — ${t('list.table.soloSuffix')}` : ''),
     },
     // Compact columns (equal-flex A4 columns leave no room for the xlsx
@@ -658,7 +651,7 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
     {
       header: t('list.table.route'),
       value: (row) => (row.departureAirfield && row.arrivalAirfield ? `${row.departureAirfield} -> ${row.arrivalAirfield}` : ''),
-      width: 1.3,
+      width: 65,
     },
     {
       // Space around the en-dash (unlike the registry's bare `–`, story 11.2's
@@ -668,11 +661,11 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
       header: t('list.table.times'),
       value: (row) =>
         row.takeoffAt && row.landingAt ? `${formatTimeOfDay(row.takeoffAt, locale)} – ${formatTimeOfDay(row.landingAt, locale)}` : '',
-      width: 1.1,
+      width: 39,
     },
-    { header: t('list.table.duration'), value: (row) => formatMinutes(row.minutes), width: 0.6 },
+    { header: t('list.table.duration'), value: (row) => formatMinutes(row.minutes), width: 46 },
     // `takeoffs`/`landings` are NEVER null on the wire (story 11.1) — replaces the old `landings`-only column.
-    { header: t('list.table.movements'), value: (row) => `${row.takeoffs} / ${row.landings}`, width: 0.7 },
+    { header: `${t('list.table.takeoffs')} / ${t('list.table.landings')}`, value: (row) => `${row.takeoffs} / ${row.landings}`, width: 52 },
     {
       // Story 11.3 (AC 4): SAME shared `flightPicPerson` derivation as the xlsx export/registry.
       header: t('list.table.pic'),
@@ -680,9 +673,9 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
         const pic = flightPicPerson(row);
         return pic ? `${pic.lastName} ${pic.firstName}` : '';
       },
-      width: 1.1,
+      width: 38,
     },
-    { header: t('list.table.amount'), value: (row) => formatCents(row.breakdown.totalAmountCents, locale), width: 1.1 },
+    { header: t('list.table.amount'), value: (row) => formatCents(row.breakdown.totalAmountCents, locale), width: 49 },
   ];
 
   // Totals over EVERY row this export actually carries (AC 2, Dev Notes:

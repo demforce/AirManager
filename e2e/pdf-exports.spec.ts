@@ -241,6 +241,22 @@ test.describe('PDF exports (Story 10.2, FR-40)', () => {
     expect((await exportResponse.body()).subarray(0, 5).toString('latin1')).toBe('%PDF-');
   });
 
+  test('the flight PDF prints whole column labels in both languages', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    for (const [locale, expected] of [
+      ['it', 'Data Velivolo Persona Istruttore Tipo Tratta Orari Durata Decolli / Atterraggi PIC Addebito'],
+      ['en', 'Date Aircraft Person Instructor Type Route Times Duration Takeoffs / Landings PIC Charge'],
+    ] as const) {
+      const response = await page.request.get(`/api/v1/flights/pdf?locale=${locale}`);
+      expect(response.status()).toBe(200);
+      const text = execFileSync('pdftotext', ['-raw', '-', '-'], { input: await response.body(), encoding: 'utf8' });
+      for (const sheet of text.trimEnd().split('\f')) {
+        // Line breaks between labels are fine. A break inside a word stays visible as a space.
+        expect(sheet.replace(/\s+/g, ' '), locale).toContain(expected);
+      }
+    }
+  });
+
   test('/dashboard/settings redirects a pilot to /dashboard; PUT /api/v1/settings/airfield answers 403 (AC 1)', async ({ page }) => {
     await loginExpectingDashboard(page, PILOT_EMAIL);
     await page.goto('/it/dashboard/settings');
