@@ -102,6 +102,7 @@ describe('cash.service (story 3.4 — cash-register categories and manual moveme
     categoryUpdateManyMock.mockReset();
     categoryDeleteMock.mockReset();
     movementCreateMock.mockReset();
+    movementUpdateMock.mockReset();
     movementFindUniqueMock.mockReset();
     movementFindManyMock.mockReset();
     movementCountMock.mockReset();
@@ -761,25 +762,32 @@ describe('cash.service (story 3.4 — cash-register categories and manual moveme
   describe('reclassifyCashMovement (story Billing-2, AC 3 — the secchiello)', () => {
     it('rejects a pilot (finance.manage required)', async () => {
       await expect(reclassifyCashMovement(pilotActor(), 'move_1', { paymentMethod: 'CASH' })).rejects.toThrow(ForbiddenError);
+      expect(movementUpdateMock).not.toHaveBeenCalled();
       expect(movementFindUniqueMock).not.toHaveBeenCalled();
     });
 
     it('throws NotFoundError for an unknown movement', async () => {
+      movementUpdateMock.mockRejectedValue(prismaError('P2025'));
       movementFindUnique.mockResolvedValue(null);
 
       await expect(reclassifyCashMovement(adminActor(), 'missing', { paymentMethod: 'CASH' })).rejects.toThrow(NotFoundError);
-      expect(movementUpdateMock).not.toHaveBeenCalled();
     });
 
     it('rejects a movement that already has a paymentMethod — reclassification is only for the unattributed', async () => {
-      movementFindUnique.mockResolvedValue({ id: 'move_1', paymentMethod: 'BANK_TRANSFER' });
+      movementUpdateMock.mockRejectedValue(prismaError('P2025'));
+      movementFindUnique.mockResolvedValue({ id: 'move_1' });
 
       await expect(reclassifyCashMovement(adminActor(), 'move_1', { paymentMethod: 'CASH' })).rejects.toThrow(ConflictError);
-      expect(movementUpdateMock).not.toHaveBeenCalled();
     });
 
-    it('assigns the paymentMethod on an unattributed (null) movement — nothing else changes', async () => {
-      movementFindUnique.mockResolvedValue({ id: 'move_1', paymentMethod: null });
+    it('propagates unrelated database failures', async () => {
+      const failure = new Error('Database temporarily unavailable');
+      movementUpdateMock.mockRejectedValue(failure);
+      await expect(reclassifyCashMovement(adminActor(), 'move_1', { paymentMethod: 'CASH' })).rejects.toBe(failure);
+      expect(movementFindUniqueMock).not.toHaveBeenCalled();
+    });
+
+    it('checks the null payment method in the write and preserves the movement DTO', async () => {
       movementUpdate.mockResolvedValue({
         id: 'move_1',
         categoryId: 'cat_1',
@@ -797,7 +805,7 @@ describe('cash.service (story 3.4 — cash-register categories and manual moveme
       const result = await reclassifyCashMovement(adminActor(), 'move_1', { paymentMethod: 'CASH' });
 
       expect(movementUpdateMock).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { id: 'move_1' }, data: { paymentMethod: 'CASH' } }),
+        expect.objectContaining({ where: { id: 'move_1', paymentMethod: null }, data: { paymentMethod: 'CASH' } }),
       );
       expect(result.id).toBe('move_1');
       expect(result.amountCents).toBe(3500);

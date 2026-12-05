@@ -520,20 +520,22 @@ export async function reverseCashMovement(actor: Actor, id: string, reason: stri
 export async function reclassifyCashMovement(actor: Actor, id: string, input: ReclassifyCashMovementInput): Promise<CashMovementListItem> {
   authorize(actor, 'finance.manage');
 
-  const existing = await prisma.cashMovement.findUnique({ where: { id }, select: { id: true, paymentMethod: true } });
-  if (!existing) {
-    throw new NotFoundError('Cash movement not found.');
-  }
-  if (existing.paymentMethod !== null) {
+  try {
+    const movement = await prisma.cashMovement.update({
+      where: { id, paymentMethod: null },
+      data: { paymentMethod: input.paymentMethod },
+      select: CASH_MOVEMENT_SELECT,
+    });
+    return toMovementListItem(movement);
+  } catch (error) {
+    if (!isRecordNotFound(error)) throw error;
+
+    // No unattributed row matched the write. Distinguish a missing movement
+    // from an existing one whose method was already assigned.
+    const existing = await prisma.cashMovement.findUnique({ where: { id }, select: { id: true } });
+    if (!existing) throw new NotFoundError('Cash movement not found.');
     throw new ConflictError('This movement already has a payment method — reclassification is only for unattributed movements.');
   }
-
-  const movement = await prisma.cashMovement.update({
-    where: { id },
-    data: { paymentMethod: input.paymentMethod },
-    select: CASH_MOVEMENT_SELECT,
-  });
-  return toMovementListItem(movement);
 }
 
 /**
