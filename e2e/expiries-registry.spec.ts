@@ -167,7 +167,9 @@ test.describe('Story 19.7b — currency rows in every view of the registry (AC 3
 
     // --- Categoria = Currency: one row per pilot/student who flew at least X times; none for C and G (never flew
     // enough — G's only flight is a supervised solo, review 19.7a F2) nor for E (instructor only).
-    await page.goto(`/it/dashboard/expiries?window=all&category=CURRENCY&personQuery=${search}`);
+    const category = page.getByTestId('scadenze-filter-category');
+    await category.selectOption('CURRENCY');
+    await expect(page).toHaveURL(/[?&]category=CURRENCY(&|$)/);
     const currency = await readRows(page);
     expect(currency.map((row) => row[1])).toEqual(currency.map(() => 'Currency'));
     expect(currency.map((row) => row[0]).sort()).toEqual([a, b, d, f, h].map((person) => person.name).sort());
@@ -176,6 +178,31 @@ test.describe('Story 19.7b — currency rows in every view of the registry (AC 3
     expect(rowsOf(currency, d, 'Currency')).toEqual([[d.name, 'Currency', '1 volo negli ultimi 90 giorni', formatDateOnly(addDaysIso(TODAY, 80)), '80 gg', 'Valida']]);
     expect(rowsOf(currency, h, 'Currency')).toEqual([[h.name, 'Currency', '1 volo negli ultimi 90 giorni', formatDateOnly(addDaysIso(TODAY, 70)), '70 gg', 'Valida']]);
     expect(currency.some((row) => row[0] === c.name || row[0] === e.name || row[0] === g.name)).toBe(false);
+
+    await category.selectOption('MEDICAL');
+    await expect(page).toHaveURL(/[?&]category=MEDICAL(&|$)/);
+    const medical = await readRows(page);
+    expect(medical.length).toBeGreaterThan(0);
+    expect(medical.every((row) => row[1] === 'Visita medica')).toBe(true);
+
+    const pilotSearch = page.getByTestId('scadenze-filter-pilot');
+    await pilotSearch.fill(`${tag}-pending`);
+    await page.goBack();
+    await expect(page).toHaveURL(/[?&]category=CURRENCY(&|$)/);
+    await expect(category).toHaveValue('CURRENCY');
+    await expect(pilotSearch).toHaveValue(tag);
+    expect(await readRows(page)).toEqual(currency);
+    await page.goForward();
+    await expect(page).toHaveURL(/[?&]category=MEDICAL(&|$)/);
+    await expect(category).toHaveValue('MEDICAL');
+    expect(await readRows(page)).toEqual(medical);
+    await page.goBack();
+    await expect(category).toHaveValue('CURRENCY');
+
+    // The next action must preserve the restored category and search.
+    await page.getByTestId('scadenze-window-expired').click();
+    await expect(page).toHaveURL((url) => url.searchParams.get('window') === 'expired' && url.searchParams.get('category') === 'CURRENCY' && url.searchParams.get('personQuery') === tag);
+    expect(await readRows(page)).toEqual(rowsOf(currency, b, 'Currency'));
 
     // --- «Scaduti»: B and nothing else of these people — never A nor D, and no row without a date.
     await page.goto(`/it/dashboard/expiries?window=expired&personQuery=${search}`);

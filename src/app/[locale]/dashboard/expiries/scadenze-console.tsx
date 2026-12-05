@@ -20,7 +20,7 @@ import { PICKER_LIMIT, type OptionPage } from '@/lib/picker';
  * PLACEMENT changes, in CSS.
  */
 import { useTranslations } from 'next-intl';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { startTransition, useCallback, useEffect, useOptimistic, useRef, useState } from 'react';
 import { RequirementsWarning } from '@/components/dashboard/requirements-warning';
 import { Badge, type BadgeTone } from '@/components/ui/badge';
 import { BottomSheet, type BottomSheetRow } from '@/components/ui/bottom-sheet';
@@ -63,7 +63,7 @@ const CATEGORY_VALUES: readonly Category[] = ['MEDICAL', 'RATING', 'MEMBERSHIP',
  * write `filters` UNDER the panel, leaving the draft it was seeded with stale,
  * so "Applica" would send the search BACK to what it was before the typing.
  */
-function useDebouncedCallback(callback: (value: string) => void, delayMs: number): { run: (value: string) => void; cancel: () => void } {
+function useDebouncedCallback(delayMs: number): { run: (callback: () => void) => void; cancel: () => void } {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(
@@ -73,15 +73,15 @@ function useDebouncedCallback(callback: (value: string) => void, delayMs: number
     [],
   );
 
-  function cancel(): void {
+  const cancel = useCallback((): void => {
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = null;
-  }
+  }, []);
 
   return {
-    run: (value: string) => {
+    run: (callback: () => void) => {
       cancel();
-      timerRef.current = setTimeout(() => callback(value), delayMs);
+      timerRef.current = setTimeout(callback, delayMs);
     },
     cancel,
   };
@@ -256,17 +256,17 @@ export function ScadenzeConsole({
   const tEmpty = useTranslations('EmptyState');
   const router = useRouter();
   const toast = useToast();
-  const [filters, setFilters] = useState(initialFilters);
-  const [personQueryInput, setPersonQueryInput] = useState(initialFilters.personQuery);
+  const [filters, setOptimisticFilters] = useOptimistic(initialFilters);
+  const [searchDraft, setSearchDraft] = useState<string | null>(null);
+  const personQueryInput = searchDraft ?? filters.personQuery;
+  const { run: debounceSearch, cancel: cancelSearch } = useDebouncedCallback(400);
   const [remindersSending, setRemindersSending] = useState(false);
   const [remindersFeedback, setRemindersFeedback] = useState<string | null>(null);
   const [feeModalOpen, setFeeModalOpen] = useState(false);
 
   // --- phone-only state (story 15.7) ---------------------------------------
-  // The row-detail sheet and the draft of the "Filtri" panel. Unlike the
-  // logbook's (15.6), NEITHER dies on navigation: this console has no remount
-  // `key` (`expiries/page.tsx:118`), which is exactly why `applyFilterDraft`
-  // below has to write `filters`/`personQueryInput` itself.
+  // The console stays mounted on navigation so typing and panel focus survive.
+  // The panel edits a separate draft until Apply.
   const [sheetId, setSheetId] = useState<string | null>(null);
   /** `null` while the panel is closed; the filter values being edited while it is open. */
   const [filterDraft, setFilterDraft] = useState<ScadenzeFilters | null>(null);
@@ -287,23 +287,44 @@ export function ScadenzeConsole({
     const params = new URLSearchParams(buildQuery(next));
     const search = params.toString();
     const href = `/dashboard/expiries${search ? `?${search}` : ''}`;
-    if (replace) router.replace(href);
-    else router.push(href);
+    cancelSearch();
+    setSearchDraft(null);
+    // React reconciles the optimistic controls to the same server filters as
+    // the rows, including when Back/Forward restores an earlier response.
+    startTransition(() => {
+      setOptimisticFilters(next);
+      if (replace) router.replace(href);
+      else router.push(href);
+    });
   }
 
   function handleFilterChange(patch: Partial<ScadenzeFilters>): void {
-    const next = { ...filters, ...patch };
-    setFilters(next);
-    navigate(next);
+    navigate({ ...filters, personQuery: personQueryInput, ...patch });
   }
 
-  const personQueryDebounce = useDebouncedCallback((value: string) => {
-    handleFilterChange({ personQuery: value });
-  }, 400);
+  function scheduleSearch(value: string): void {
+    debounceSearch(() => handleFilterChange({ personQuery: value }));
+  }
+
+  const editingSearch = searchDraft !== null;
+  const filterPanelOpen = filterDraft !== null;
+  useEffect(() => {
+    if (!editingSearch) return;
+    const panelHref = filterPanelOpen ? window.location.href : null;
+    function restoreSearch(): void {
+      // A same-URL Back dismisses the mobile panel and resumes the typing
+      // that preceded it. A different history entry owns its own search.
+      if (window.location.href === panelHref) return;
+      cancelSearch();
+      setSearchDraft(null);
+    }
+    window.addEventListener('popstate', restoreSearch);
+    return () => window.removeEventListener('popstate', restoreSearch);
+  }, [editingSearch, filterPanelOpen, cancelSearch]);
 
   function handlePersonQueryChange(value: string): void {
-    setPersonQueryInput(value);
-    personQueryDebounce.run(value);
+    setSearchDraft(value);
+    scheduleSearch(value);
   }
 
   /**
@@ -313,15 +334,11 @@ export function ScadenzeConsole({
    */
   function handleReset(replace = false): void {
     const cleared: ScadenzeFilters = { window: '60', category: '', expiryTypeId: '', personQuery: '' };
-    setFilters(cleared);
-    setPersonQueryInput('');
     navigate(cleared, replace);
   }
 
   function clearEmptyFilters(): void {
     const cleared: ScadenzeFilters = { window: 'all', category: '', expiryTypeId: '', personQuery: '' };
-    setFilters(cleared);
-    setPersonQueryInput('');
     navigate(cleared);
   }
 
@@ -338,14 +355,14 @@ export function ScadenzeConsole({
    * cancelling would be self-defeating: the flush IS that navigation.
    */
   function openFilterPanel(): void {
-    personQueryDebounce.cancel();
+    cancelSearch();
     setFilterDraft({ ...filters, personQuery: personQueryInput });
   }
 
   /** Dismissing (✕, scrim, Escape) drops the panel's own edits — never the typing that preceded it: the search re-arms and lands on its own, as it would have without the panel. */
   function dismissFilterPanel(): void {
     setFilterDraft(null);
-    if (personQueryInput !== filters.personQuery) personQueryDebounce.run(personQueryInput);
+    if (personQueryInput !== filters.personQuery) scheduleSearch(personQueryInput);
   }
 
   /** ONE navigation on "Applica" (AD-4), carrying the panel filter AND the typed search together. */
@@ -355,8 +372,6 @@ export function ScadenzeConsole({
     if (dismissHistoryLayerIfSameSearch(buildQuery(next), dismissFilterPanel)) return;
     prepareHistoryNavigation();
     setFilterDraft(null);
-    setFilters(next);
-    setPersonQueryInput(next.personQuery);
     navigate(next, true);
   }
 
@@ -636,11 +651,6 @@ export function ScadenzeConsole({
         <div className="scadenze-mobile">
           <div className="mobile-chip-strip" data-testid="mobile-scadenze-window-chips">
             {WINDOW_VALUES.map((value) => (
-              // A `<button>`, not a `Link` as on the logbook (15.6): this
-              // console is mounted WITHOUT a remount `key`, so a navigation
-              // that did not also `setFilters` would leave the local filter
-              // state stale and the NEXT filter change would silently undo
-              // this one (AD-4's asymmetry, measured).
               <button
                 key={value}
                 type="button"
@@ -761,10 +771,9 @@ export function ScadenzeConsole({
                 className="btn"
                 onClick={() => {
                   if (dismissHistoryLayerIfSameSearch({}, () => {
-                    personQueryDebounce.cancel();
+                    cancelSearch();
                     setFilterDraft(null);
-                    setFilters({ window: '60', category: '', expiryTypeId: '', personQuery: '' });
-                    setPersonQueryInput('');
+                    setSearchDraft(null);
                   })) return;
                   prepareHistoryNavigation();
                   setFilterDraft(null);
