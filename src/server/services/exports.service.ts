@@ -128,11 +128,13 @@ async function toPdfExport<T>(
   columns: PdfColumn<T>[],
   rows: T[],
   totals: PdfTotal[] | undefined,
+  layout: { cellPadding?: number } = {},
 ): Promise<PdfExport> {
   const messages = await loadMessages(locale);
   const tPdf = createTranslator({ locale, messages, namespace: 'PdfExport' });
 
   const buffer = await renderReportPdf({
+    ...layout,
     branding,
     title,
     subtitle,
@@ -629,17 +631,17 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
   // A4 portrait has 523 pt of table width. These weights leave room for the
   // longest IT/EN header word at 9 pt, a full date and common airfield names.
   const columns: PdfColumn<(typeof result.items)[number]>[] = [
-    { header: t('list.table.date'), value: (row) => formatDateOnly(row.flightDate, locale), width: 54 },
-    { header: t('list.table.aircraft'), value: (row) => row.aircraft.registration, width: 44 },
-    { header: t('list.table.person'), value: (row) => `${row.person.lastName} ${row.person.firstName}`, width: 44 },
+    { header: t('list.table.date'), value: (row) => formatDateOnly(row.flightDate, locale), width: 52 },
+    { header: t('list.table.aircraft'), value: (row) => row.aircraft.registration, width: 46 },
+    { header: t('list.table.person'), value: (row) => `${row.person.lastName} ${row.person.firstName}`, width: 47 },
     {
       header: t('list.table.instructor'),
       value: (row) => (row.instructor ? `${row.instructor.lastName} ${row.instructor.firstName}` : ''),
-      width: 51,
+      width: 49,
     },
     {
       header: t('list.table.type'),
-      width: 41,
+      width: 39,
       value: (row) => flightTypeLabel(row.flightType, flightTypeLabels) + (row.isSolo ? ` — ${t('list.table.soloSuffix')}` : ''),
     },
     // Compact columns (equal-flex A4 columns leave no room for the xlsx
@@ -651,7 +653,7 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
     {
       header: t('list.table.route'),
       value: (row) => (row.departureAirfield && row.arrivalAirfield ? `${row.departureAirfield} -> ${row.arrivalAirfield}` : ''),
-      width: 65,
+      width: 63,
     },
     {
       // Space around the en-dash (unlike the registry's bare `–`, story 11.2's
@@ -661,11 +663,11 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
       header: t('list.table.times'),
       value: (row) =>
         row.takeoffAt && row.landingAt ? `${formatTimeOfDay(row.takeoffAt, locale)} – ${formatTimeOfDay(row.landingAt, locale)}` : '',
-      width: 39,
+      width: 37,
     },
-    { header: t('list.table.duration'), value: (row) => formatMinutes(row.minutes), width: 46 },
+    { header: t('list.table.duration'), value: (row) => formatMinutes(row.minutes), width: 44 },
     // `takeoffs`/`landings` are NEVER null on the wire (story 11.1) — replaces the old `landings`-only column.
-    { header: `${t('list.table.takeoffs')} / ${t('list.table.landings')}`, value: (row) => `${row.takeoffs} / ${row.landings}`, width: 52 },
+    { header: `${t('list.table.takeoffs')} / ${t('list.table.landings')}`, value: (row) => `${row.takeoffs} / ${row.landings}`, width: 49.5 },
     {
       // Story 11.3 (AC 4): SAME shared `flightPicPerson` derivation as the xlsx export/registry.
       header: t('list.table.pic'),
@@ -673,9 +675,9 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
         const pic = flightPicPerson(row);
         return pic ? `${pic.lastName} ${pic.firstName}` : '';
       },
-      width: 38,
+      width: 47,
     },
-    { header: t('list.table.amount'), value: (row) => formatCents(row.breakdown.totalAmountCents, locale), width: 49 },
+    { header: t('list.table.amount'), value: (row) => formatCents(row.breakdown.totalAmountCents, locale), width: 49.5 },
   ];
 
   // Totals over EVERY row this export actually carries (AC 2, Dev Notes:
@@ -689,7 +691,7 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
   return toPdfExport('flights', locale, branding, t('title'), subtitle, columns, result.items, [
     { label: t('pdf.totalDuration'), value: formatMinutes(totalMinutes) },
     { label: t('pdf.totalAmount'), value: formatCents(totalAmountCents, locale) },
-  ]);
+  ], { cellPadding: 3 });
 }
 
 // --- Expiry dashboard (`GET /api/v1/expiries/pdf`) --------------------------

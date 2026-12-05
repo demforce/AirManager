@@ -17,6 +17,8 @@ export type PdfReportDocumentProps<T> = {
   title: string;
   subtitle?: string | null;
   columns: PdfColumn<T>[];
+  /** Horizontal inset, in points, inside each table cell. */
+  cellPadding?: number;
   rows: T[];
   totals?: PdfTotal[];
   generatedAtLabel: string;
@@ -34,7 +36,6 @@ const PAGE_MARGIN = 36;
 const CONTENT_BOTTOM_MARGIN = 76;
 const CLUB_INK = '#193746';
 const CLUB_NAME = 'Flying Club Sabaudia';
-const CELL_PADDING = 4;
 const ROW_PADDING = 5;
 const BORDER = 1;
 // Preserve the compact line box of the original report for ordinary cells.
@@ -58,6 +59,7 @@ export async function renderReportPdf<T>(props: PdfReportDocumentProps<T>): Prom
   });
   const pageWidth = 595.28;
   const pageHeight = 841.89;
+  const cellPadding = props.cellPadding ?? 4;
   const tableWidth = pageWidth - PAGE_MARGIN * 2;
   const contentBottom = pageHeight - CONTENT_BOTTOM_MARGIN;
   const weightSum = props.columns.reduce((sum, col) => sum + (col.width ?? 1), 0);
@@ -69,7 +71,7 @@ export async function renderReportPdf<T>(props: PdfReportDocumentProps<T>): Prom
 
   const measure = (text: string, width: number, bold: boolean, size: number): number => {
     doc.font(bold ? BOLD : REGULAR).fontSize(size);
-    return doc.heightOfString(text, { width: Math.max(1, width - CELL_PADDING * 2), lineGap: 0 });
+    return doc.heightOfString(text, { width: Math.max(1, width - cellPadding * 2), lineGap: 0 });
   };
   const rowHeight = (values: string[]): number => {
     const lineHeight = measure('M', tableWidth, false, 9);
@@ -78,7 +80,7 @@ export async function renderReportPdf<T>(props: PdfReportDocumentProps<T>): Prom
       const lines = Math.round(measured / lineHeight);
       // The old renderer hyphenates long words. In a multi-line cell this
       // can cost another line compared with pdfkit's character break.
-      const available = Math.max(1, widths[i] - CELL_PADDING * 2);
+      const available = Math.max(1, widths[i] - cellPadding * 2);
       const longWord = lines >= 4 && value.split(/\s+/).some((word) => doc.widthOfString(word) > available && /[A-Za-zÀ-ÿ]{5}/.test(word));
       const compactHeight = ROW_PADDING * 2 + BORDER + (lines + (longWord ? 1 : 0)) * REACT_LINE_HEIGHT;
       // A many-line Unicode cell can exhaust the compact layout's spare padding.
@@ -91,7 +93,7 @@ export async function renderReportPdf<T>(props: PdfReportDocumentProps<T>): Prom
     let x = PAGE_MARGIN;
     for (let i = 0; i < values.length; i++) {
       doc.font(header ? BOLD : REGULAR).fontSize(9).fillColor(colors[i] ?? COLOR.text);
-      doc.text(values[i], x + CELL_PADDING, y + ROW_PADDING, { width: Math.max(1, widths[i] - CELL_PADDING * 2), lineGap: 0 });
+      doc.text(values[i], x + cellPadding, y + ROW_PADDING, { width: Math.max(1, widths[i] - cellPadding * 2), lineGap: 0 });
       x += widths[i];
     }
     y += height;
@@ -141,7 +143,7 @@ export async function renderReportPdf<T>(props: PdfReportDocumentProps<T>): Prom
   };
 
   const drawExpandedRow = async (values: string[], colors: (string | undefined)[]) => {
-    const width = tableWidth - CELL_PADDING * 2;
+    const width = tableWidth - cellPadding * 2;
     const textOptions = { width, lineGap: 0 };
     const style = (color: string | undefined) => doc.font(REGULAR).fontSize(9).fillColor(color ?? COLOR.text);
     const textHeight = (text: string) => doc.heightOfString(text || ' ', textOptions);
@@ -170,14 +172,14 @@ export async function renderReportPdf<T>(props: PdfReportDocumentProps<T>): Prom
           }
           if (low) {
             const prefix = characters.slice(0, low).join('');
-            doc.text(prefix, PAGE_MARGIN + CELL_PADDING, y, textOptions);
+            doc.text(prefix, PAGE_MARGIN + cellPadding, y, textOptions);
             remaining = remaining.slice(prefix.length);
           }
           await nextFieldPage();
           style(colors[i]);
         }
         const height = textHeight(remaining);
-        doc.text(remaining, PAGE_MARGIN + CELL_PADDING, y, textOptions);
+        doc.text(remaining, PAGE_MARGIN + cellPadding, y, textOptions);
         y += height;
       }
       y += 2;

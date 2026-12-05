@@ -68,7 +68,7 @@ async function createAircraftWithRate(page: Page, priceCents: number): Promise<{
 
 async function createPilotPerson(page: Page, tag: string): Promise<{ personId: string; firstName: string; lastName: string }> {
   const suffix = uniqueSuffix();
-  const firstName = 'PdfExport';
+  const firstName = 'Giovanni';
   const lastName = `${tag}-${suffix}`;
 
   const personResponse = await page.request.post('/api/v1/people', { data: { firstName, lastName } });
@@ -201,6 +201,10 @@ test.describe('PDF exports (Story 10.2, FR-40)', () => {
       const body = await response.body();
       expect(body.subarray(0, 5).toString('latin1')).toBe('%PDF-');
       const pages = execFileSync('pdftotext', ['-raw', '-', '-'], { input: body, encoding: 'utf8' }).trimEnd().split('\f');
+      if (route.filenamePrefix === 'flights') {
+        // The only flight is flown by the pilot, who appears in both the person and PIC cells.
+        expect(pages.join(' ').split(/\s+/).filter(word => word === pilot.firstName)).toHaveLength(2);
+      }
       for (const content of pages) {
         expect(content, route.filenamePrefix).toContain('Flying Club Sabaudia');
         expect(content, route.filenamePrefix).toContain('01934860592');
