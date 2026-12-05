@@ -211,6 +211,54 @@ describe('users.service (story 1.4 — users.manage RBAC + create/update/resend)
       await expect(updateUser(adminActor(), 'missing', { isActive: false })).rejects.toThrow(NotFoundError);
     });
 
+    describe('administrative handover with the email trial off', () => {
+      const email = 'successor@fixture.invalid';
+      const ready = { id: 'successor', email, isActive: true, roles: ['ADMIN'], passwordHash: 'fixture-set', emailVerification: null };
+      const verified = { email, verifiedAt: new Date('2026-01-01T12:00:00Z') };
+      const findMany = vi.mocked(prisma.user.findMany);
+      const candidates = findMany as unknown as { mockResolvedValue(rows: UserFixture[]): void };
+
+      beforeEach(() => {
+        vi.mocked(prisma.$queryRaw).mockClear();
+        findMany.mockClear();
+        countMock.mockResolvedValue(1); // Each fixture contains one other active ADMIN.
+        userFindUnique.mockResolvedValue({ ...SELECTED_USER, roles: ['ADMIN'] });
+        userUpdate.mockResolvedValue({ ...SELECTED_USER, roles: ['PILOT'] });
+      });
+
+      it.each([
+        ['pending password invitation', { ...ready, passwordHash: null }],
+        ['enrollment pending verification', { ...ready, emailVerification: { email, verifiedAt: null } }],
+        ['verification of a former address', { ...ready, emailVerification: { ...verified, email: 'former@fixture.invalid' } }],
+        ['stored spelling unreachable by password sign-in', { ...ready, email: 'OldCase@fixture.invalid' }],
+      ] as const)('preserves the active administrator with only a %s as successor', async (_label, candidate) => {
+        candidates.mockResolvedValue([candidate]);
+        for (const patch of [{ roles: ['PILOT'] as ['PILOT'] }, { isActive: false }]) {
+          await expect(updateUser(adminActor(), 'current', patch)).rejects.toThrow(ConflictError);
+        }
+        expect(updateMock).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['legacy password', ready],
+        ['verified offline fallback', { ...ready, emailVerification: verified }],
+      ] as const)('accepts an active successor with a %s', async (_label, candidate) => {
+        candidates.mockResolvedValue([candidate]);
+        await expect(updateUser(adminActor(), 'current', { roles: ['PILOT'] })).resolves.toMatchObject({ roles: ['PILOT'] });
+        expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
+          id: { not: 'current' }, isActive: true, roles: { has: 'ADMIN' },
+        } }));
+        expect(transactionMock).toHaveBeenCalledOnce();
+        const raw = vi.mocked(prisma.$queryRaw);
+        const [statement] = raw.mock.calls[0];
+        expect(String(statement)).toContain('pg_advisory_xact_lock');
+        expect(raw).toHaveBeenCalledBefore(findUniqueMock);
+        expect(findUniqueMock).toHaveBeenCalledBefore(findMany);
+        expect(findMany).toHaveBeenCalledBefore(updateMock);
+        expect(updateMock).toHaveBeenCalledOnce();
+      });
+    });
+
     it('deactivates a user (AC 2)', async () => {
       userFindUnique.mockResolvedValue(SELECTED_USER);
       userUpdate.mockResolvedValue({ ...SELECTED_USER, isActive: false });

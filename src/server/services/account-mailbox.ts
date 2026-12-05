@@ -41,7 +41,7 @@ export async function candidateMailboxAvailable(db: Db, userId: string, personId
   return row.available;
 }
 
-// Only identity writers in the isolated trial take this lock; never held for mail.
+// Serializes trial mailbox writers and admin membership changes. Never held for mail.
 export async function lockMailboxWrites(tx: Db) {
   await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(19021, 4)`;
 }

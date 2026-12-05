@@ -1,5 +1,6 @@
 import type { Prisma } from '@/generated/prisma/client';
 import type { Role } from '@/generated/prisma/enums';
+import { loginSchema } from '@/lib/schemas/login';
 import type { CreateUserInput, UpdateUserInput } from '@/lib/schemas/users';
 import { authorize, type Actor } from '@/server/auth/rbac';
 import { credentialEligible, emailTrialEnabled, verifiedTrialAddress } from '@/server/auth/email-trial-policy';
@@ -147,13 +148,15 @@ export async function createUser(actor: Actor, input: CreateUserInput): Promise<
 
 async function hasOtherActiveAdmin(db: Prisma.TransactionClient, id: string, trial: boolean): Promise<boolean> {
   const where = { id: { not: id }, isActive: true, roles: { has: 'ADMIN' as const } };
-  if (!trial) return await db.user.count({ where }) > 0;
   const candidates = await db.user.findMany({ where, select: {
     id: true, email: true, isActive: true, roles: true, passwordHash: true, emailVerification: true,
   } });
   for (const user of candidates) {
+    // Password sign-in looks up the normalized email by exact equality, including after the trial is disabled.
+    const loginEmail = loginSchema.shape.email.safeParse(user.email);
+    if (loginEmail.data !== user.email) continue;
     if (user.passwordHash && (!user.emailVerification || verifiedTrialAddress(user))) return true;
-    if (credentialEligible(user, 'LOGIN_LINK') && await accountMailboxUncontested(db, user.id, user.email)) return true;
+    if (trial && credentialEligible(user, 'LOGIN_LINK') && await accountMailboxUncontested(db, user.id, user.email)) return true;
   }
   return false;
 }
@@ -164,11 +167,6 @@ export async function updateUser(actor: Actor, id: string, patch: UpdateUserInpu
 
   const trial = emailTrialEnabled();
   async function apply(db: Prisma.TransactionClient) {
-    if (trial) {
-      // Membership, last-admin count and state transitions share this short transaction.
-      await lockMailboxWrites(db);
-      await lockMailAccount(db, id);
-    }
     const existing = await db.user.findUnique({ where: { id } });
     if (!existing) throw new NotFoundError('User not found.');
     if (trial && !existing.isActive && patch.isActive === true) {
@@ -207,7 +205,16 @@ export async function updateUser(actor: Actor, id: string, patch: UpdateUserInpu
     return updated;
   }
   try {
-    return toListItem(trial ? await prisma.$transaction(apply) : await apply(prisma));
+    if (trial || patch.roles !== undefined || patch.isActive !== undefined) {
+      const updated = await prisma.$transaction(async tx => {
+        // Serialize membership decisions before reading either the current admin or potential successors.
+        await lockMailboxWrites(tx);
+        if (trial) await lockMailAccount(tx, id);
+        return apply(tx);
+      });
+      return toListItem(updated);
+    }
+    return toListItem(await apply(prisma));
   } catch (error) {
     if (isUniqueViolation(error)) throw new ConflictError('Email or person already linked to another user.');
     throw error;
