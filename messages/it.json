@@ -2032,6 +2032,7 @@
       "noResultImpact": "non incide sul risultato"
     },
     "filters": {
+      "invalidDate": "Inserisci una data valida o azzera i filtri.",
       "dateFrom": "Dal",
       "dateTo": "Al",
       "bookType": "Tipo",
@@ -2047,9 +2048,11 @@
     "exportMenu": {
       "label": "Esporta",
       "xlsLabel": "Transazioni (Excel)",
-      "pdfLabel": "Report di cassa (PDF)"
+      "pdfLabel": "Transazioni (PDF)",
+      "stale": "Le transazioni visualizzate sono cambiate. Torna a Contabilità, aggiorna la tabella e scegli di nuovo Esporta."
     },
     "byCategory": {
+      "reportPdf": "Report di cassa (PDF)",
       "title": "Cassa per categoria",
       "sub": "{month}",
       "empty": "Nessun movimento registrato questo mese.",

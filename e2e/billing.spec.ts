@@ -560,6 +560,7 @@ test.describe('Rettifica / Storna row actions (Story 12.9, AC 3)', () => {
       const popupPromise = context.waitForEvent('page');
       await page.getByTestId('export-menu-xls').click();
       const popup = await popupPromise;
+      await expect(popup.locator('body')).toHaveText('Le transazioni visualizzate sono cambiate. Torna a Contabilità, aggiorna la tabella e scegli di nuovo Esporta.');
       await popup.close();
       releaseView();
       await expect(billingRows(page)).toHaveCount(2);
@@ -681,7 +682,8 @@ test.describe('Billing date range', () => {
     await expect(page).toHaveURL(/dateFrom=2099-12-01&bookType=DEPOSIT$/);
     await exportButton.click();
     await expect(xls).toHaveAttribute('href', /from=2099-12-01&bookType=DEPOSIT/);
-    const monthlyPdf = new URL((await pdf.getAttribute('href'))!, page.url()).searchParams;
+    await expect(pdf).toHaveAttribute('href', /from=2099-12-01&bookType=DEPOSIT/);
+    const monthlyPdf = new URL((await page.getByTestId('billing-cash-report-pdf').getAttribute('href'))!, page.url()).searchParams;
     expect(monthlyPdf.get('from')).toMatch(/^\d{4}-\d\d-01$/);
     expect(monthlyPdf.get('from')).not.toBe('2099-12-01');
     expect(monthlyPdf.get('to')?.slice(0, 7)).toBe(monthlyPdf.get('from')?.slice(0, 7));

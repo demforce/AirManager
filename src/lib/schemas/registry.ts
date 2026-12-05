@@ -29,7 +29,7 @@ import {
 } from './aircraft';
 import { accessSecurityStatusSchema, loginPauseSchema } from './settings';
 import { forgotPasswordSchema, setPasswordSchema } from './auth-tokens';
-import { billingLiveQuerySchema, billingLiveSnapshotSchema } from './billing-live';
+import { billingLiveQuerySchema, billingLiveSnapshotSchema, visibleTransactionsQuerySchema } from './billing-live';
 import {
   bookingItemSchema,
   bookingListResponseSchema,
@@ -945,6 +945,23 @@ registry.registerPath({
   },
 });
 
+for (const format of ['pdf', 'xlsx'] as const) {
+  registry.registerPath({
+    method: 'get',
+    path: `/api/v1/transactions/visible/${format}`,
+    summary: `Download the displayed Billing page as ${format.toUpperCase()}`,
+    description: 'Reads the same ordered ledger page under finance.manage. If the rows differ from the supplied fingerprint, refresh the Billing page before downloading.',
+    tags: ['Billing'],
+    security,
+    request: { query: visibleTransactionsQuerySchema },
+    responses: {
+      200: { description: 'The visible transaction page.', content: format === 'pdf' ? pdfContent() : xlsxContent() },
+      409: { description: 'The visible page changed.', content: { 'text/plain': { schema: { type: 'string' } } } },
+      ...errorResponses(401, 403, 422),
+    },
+  });
+}
+
 registry.registerPath({
   method: 'get',
   path: '/api/v1/transactions',
@@ -956,7 +973,7 @@ registry.registerPath({
   request: { query: listTransactionsQuerySchema },
   responses: {
     200: {
-      description: 'A page of ledger rows, or (`?format=xlsx`) the same rows as an Excel workbook (story 10.1).',
+      description: 'A page of ledger rows, or (`?format=xlsx`) every filtered row within the export limit.',
       content: { ...jsonContent(transactionListResponseSchema), ...xlsxContent() },
     },
     ...errorResponses(401, 403, 422),

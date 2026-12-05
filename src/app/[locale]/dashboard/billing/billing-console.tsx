@@ -53,7 +53,7 @@ import { useToast } from '@/components/ui/toast';
 import { Link, useRouter } from '@/i18n/navigation';
 import { NEGATIVE_BALANCES_HREF } from '@/lib/negative-balance-links';
 import { buildPdfExportHref } from '@/lib/export-href';
-import { billingPeriodIsInverted } from '@/lib/billing-live';
+import { billingPeriodError } from '@/lib/billing-live';
 import { currentMonthRange } from '@/lib/period-presets';
 import type { AppLocale } from '@/i18n/routing';
 import type { PaymentMethodDto } from '@/lib/schemas/accounts';
@@ -62,7 +62,7 @@ import { formatCents, parseCents } from '@/lib/money';
 import { ledgerClubAmountCents, type BookTypeDto, type TransactionRowDto } from '@/lib/schemas/transactions';
 import { formatDateOnly, formatMinutes, formatMonthYear } from '@/lib/time';
 import { TransactionEditor, type TransactionEditorLabels } from './transaction-editor';
-import { useBillingLive } from './billing-live';
+import { billingPageQuery, useBillingLive } from './billing-live';
 
 type PersonOption = { id: string; firstName: string; lastName: string };
 type CategoryOption = { id: string; name: string };
@@ -201,7 +201,6 @@ export type BillingConsoleProps = {
   filters: BillingFilters;
   personOptions: PersonOption[];
   categoryOptions: CategoryOption[];
-  exportHref: string | null;
   moneyLocale: 'it' | 'en';
   locale: 'it' | 'en';
   labels: BillingConsoleLabels;
@@ -248,7 +247,6 @@ export function BillingConsole({
   filters: initialFilters,
   personOptions,
   categoryOptions,
-  exportHref,
   moneyLocale,
   locale,
   labels,
@@ -277,10 +275,16 @@ export function BillingConsole({
     ledger === null ? { dateFrom: initialFilters.dateFrom, dateTo: initialFilters.dateTo } : null,
   );
   const desktopPeriod = invalidPeriod ?? filters;
+  function dateErrorText(period: BillingPeriod): string {
+    return billingPeriodError(period.dateFrom, period.dateTo) === 'invalidDate' ? tBilling('filters.invalidDate') : tPeriod('invalidRange');
+  }
   const reportPeriod = initialFilters.dateFrom && initialFilters.dateTo
     ? { from: initialFilters.dateFrom, to: initialFilters.dateTo }
     : currentMonthRange(new Date(snapshot.asOf));
   const cashReportPdfHref = ledger && buildPdfExportHref('/api/v1/cash-report/pdf', reportPeriod, locale);
+  const exportQuery = billingPageQuery(initialFilters, page);
+  if (ledger) exportQuery.set('fingerprint', ledger.fingerprint);
+  exportQuery.set('locale', locale);
   const [personQueryInput, setPersonQueryInput] = useState(initialFilters.personQuery);
   const [editorOpen, setEditorOpen] = useState(false);
 
@@ -319,7 +323,7 @@ export function BillingConsole({
   const [sheetMethod, setSheetMethod] = useState<PaymentMethodDto | null>(null);
   /** `null` while the panel is closed; the filter values being edited while it is open. */
   const [filterDraft, setFilterDraft] = useState<BillingFilters | null>(null);
-  const panelPeriodInvalid = filterDraft !== null && billingPeriodIsInverted(filterDraft.dateFrom, filterDraft.dateTo);
+  const panelPeriodInvalid = filterDraft !== null && billingPeriodError(filterDraft.dateFrom, filterDraft.dateTo) !== null;
   const panelDateToRef = useRef<HTMLInputElement>(null);
   /**
    * One ref per action button and one per step's first control: the sheet moves
@@ -366,7 +370,7 @@ export function BillingConsole({
 
   function handleDateChange(field: keyof BillingPeriod, value: string): void {
     const next = { dateFrom: desktopPeriod.dateFrom, dateTo: desktopPeriod.dateTo, [field]: value };
-    if (billingPeriodIsInverted(next.dateFrom, next.dateTo)) {
+    if (billingPeriodError(next.dateFrom, next.dateTo)) {
       setInvalidPeriod(next);
       return;
     }
@@ -809,7 +813,7 @@ export function BillingConsole({
               />
             </div>
             {invalidPeriod ? (
-              <p id="billing-period-error" className="fld-error" role="alert">{tPeriod('invalidRange')}</p>
+              <p id="billing-period-error" className="fld-error" role="alert">{dateErrorText(invalidPeriod)}</p>
             ) : null}
           </div>
           {/* Tipo does NOT move into the panel: on the phone it is the chip
@@ -887,8 +891,8 @@ export function BillingConsole({
           <button type="button" className="btn billing-filters-trigger" onClick={openFilterPanel} data-testid="mobile-billing-filters-button">
             {panelActiveCount === 0 ? labels.mobile.filters : labels.mobile.filtersCount.replace('{count}', String(panelActiveCount))}
           </button>
-          {cashReportPdfHref && exportHref && (
-            <ExportMenu label={labels.exportMenu.label} pdfLabel={labels.exportMenu.pdfLabel} pdfHref={cashReportPdfHref} xlsLabel={labels.exportMenu.xlsLabel} xlsHref={exportHref} mobileMoreLabel={labels.mobile.moreActions} />
+          {ledger && (
+            <ExportMenu label={labels.exportMenu.label} pdfLabel={labels.exportMenu.pdfLabel} pdfHref={`/api/v1/transactions/visible/pdf?${exportQuery}`} xlsLabel={labels.exportMenu.xlsLabel} xlsHref={`/api/v1/transactions/visible/xlsx?${exportQuery}`} mobileMoreLabel={labels.mobile.moreActions} />
           )}
           <button type="button" className="btn primary" onClick={() => setEditorOpen(true)} data-testid="billing-new-transaction-button">
             <Icon.plus /> {labels.newTransaction}
@@ -1031,7 +1035,7 @@ export function BillingConsole({
 
           <div data-testid="mobile-billing-list">
             {ledger === null ? (
-              <p className="fld-error">{tPeriod('invalidRange')}</p>
+              <p className="fld-error">{dateErrorText(initialFilters)}</p>
             ) : items.length === 0 ? (
               <div className="mobile-empty-state">
                 <p className="mobile-card-empty" data-testid="mobile-billing-empty">{hasActiveFilter ? tEmpty('filtered') : labels.mobile.empty}</p>
@@ -1134,6 +1138,14 @@ export function BillingConsole({
             <span className="card-sub">{tBilling('byCategory.sub', { month: formatMonthYear(new Date(snapshot.asOf), moneyLocale) })}</span>
           </div>
           <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {cashReportPdfHref && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                <a className="btn billing-cash-report-link" data-testid="billing-cash-report-pdf" href={cashReportPdfHref} target="_blank" rel="noopener noreferrer" aria-describedby="billing-cash-report-period">
+                  {tBilling('byCategory.reportPdf')}
+                </a>
+                <span className="card-sub" id="billing-cash-report-period">{formatDateOnly(reportPeriod.from, moneyLocale)} – {formatDateOnly(reportPeriod.to, moneyLocale)}</span>
+              </div>
+            )}
             {byCategory.length === 0 ? (
               <p style={{ fontSize: 12.5, color: 'var(--ink-3)' }} data-testid="billing-by-category-empty">
                 {labels.byCategory.empty}
@@ -1413,7 +1425,7 @@ export function BillingConsole({
                 data-testid="billing-filter-date-to-mobile"
               />
               {panelPeriodInvalid ? (
-                <p id="billing-period-error-mobile" className="fld-error" role="alert">{tPeriod('invalidRange')}</p>
+                <p id="billing-period-error-mobile" className="fld-error" role="alert">{dateErrorText(filterDraft)}</p>
               ) : null}
             </div>
             <div className="fld">

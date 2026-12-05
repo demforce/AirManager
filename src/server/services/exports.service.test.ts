@@ -1,3 +1,5 @@
+import { billingExportFingerprint } from './billing-export-fingerprint';
+import type { TransactionRowDto } from '@/lib/schemas/transactions';
 import ExcelJS from 'exceljs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Actor } from '@/server/auth/rbac';
@@ -55,6 +57,7 @@ const {
   exportExpiriesXlsx,
   exportInstructorCompensationXlsx,
   exportTransactionsXlsx,
+  exportVisibleTransactions,
   exportAccountStatementPdf,
   exportCashReportPdf,
   exportFlightsPdf,
@@ -563,6 +566,50 @@ describe('exportTransactionsXlsx (story 12.9, AC 2 — unified ledger; story Bil
     listTransactionsMock.mockResolvedValue({ total: EXPORT_MAX_ROWS + 1, page: 1, pageSize: EXPORT_MAX_ROWS, items: [] } as never);
 
     await expect(exportTransactionsXlsx(ACTOR, { page: 1, pageSize: 20, locale: 'it' })).rejects.toMatchObject({ code: 'EXPORT_TOO_LARGE' });
+  });
+});
+
+describe('visible transaction page downloads', () => {
+  const deposit: TransactionRowDto = {
+    id: 'a', source: 'ACCOUNT', date: '2026-07-11', personId: 'p', personName: 'Test Pilot', kind: 'TOP_UP', bookType: 'DEPOSIT',
+    description: 'Deposit', amountCents: 3412, method: 'POS', reference: null, reversal: false, reversed: false, actionable: true,
+  };
+  const fee: TransactionRowDto = {
+    ...deposit, id: 'b', source: 'CASH', personName: null, kind: 'Fee', bookType: 'COST', description: 'Service fee', amountCents: -103, method: null,
+  };
+  const items = [deposit, fee];
+  const query = { page: 2, categoryId: 'test', locale: 'en' as const, fingerprint: billingExportFingerprint(items) };
+
+  it('changes its fingerprint for row membership, order and printable values', () => {
+    for (const changed of [[fee], [fee, deposit], [deposit, { ...fee, reversed: true }], [deposit, { ...fee, amountCents: -104 }]]) {
+      expect(billingExportFingerprint(changed)).not.toBe(query.fingerprint);
+    }
+    expect(billingExportFingerprint([{ ...deposit, actionable: false }, fee])).toBe(query.fingerprint);
+  });
+
+  it('reads one authorized page per download and projects both files from those ordered rows', async () => {
+    listTransactionsMock.mockResolvedValue({ page: 2, pageSize: 20, total: 22, items });
+    const file = await exportVisibleTransactions(ACTOR, query, 'xlsx');
+    const sheet = await readSheet(file!.buffer);
+    expect(sheet.rowCount).toBe(3);
+    expect(sheet.getRow(2).getCell(6).value).toBe(34.12);
+    expect(sheet.getRow(3).getCell(7).value).toBe(1.03);
+    expect(sheet.getRow(2).getCell(3).value).toContain('does not affect the result');
+    expect(sheet.getRow(3).getCell(5).value).toBe('Unattributed');
+    await exportVisibleTransactions(ACTOR, query, 'pdf');
+    const pdf = lastPdfProps();
+    expect(pdf.rows).toEqual(items);
+    expect(pdf.columns.map(c => c.header)).toEqual(Array.from({ length: 8 }, (_, i) => sheet.getRow(1).getCell(i + 1).value));
+    expect(pdf.columns[3]!.value(pdf.rows[1]!)).toBe('Fee — Service fee');
+    expect(listTransactionsMock.mock.calls).toEqual(Array(2).fill([ACTOR, { page: 2, pageSize: 20, categoryId: 'test' }]));
+  });
+
+  it('refuses a changed visible page before building any document', async () => {
+    listTransactionsMock.mockResolvedValue({ page: 2, pageSize: 20, total: 22, items: [fee, deposit] });
+    expect(await exportVisibleTransactions(ACTOR, query, 'pdf')).toBeNull();
+    expect(await exportVisibleTransactions(ACTOR, query, 'xlsx')).toBeNull();
+    expect(renderReportPdfMock).not.toHaveBeenCalled();
+    expect(getAirfieldBrandingMock).not.toHaveBeenCalled();
   });
 });
 

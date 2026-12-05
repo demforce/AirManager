@@ -8,18 +8,20 @@ import { formatCents, formatSignedCents } from '@/lib/money';
 import { APP_TIMEZONE, formatDateOnly, formatDateTime, formatMinutes, formatTimeOfDay } from '@/lib/time';
 import type { AccountStatementPdfQuery, ListAccountMovementsQuery } from '@/lib/schemas/accounts';
 import type { ListAircraftQuery } from '@/lib/schemas/aircraft';
+import { BILLING_PAGE_SIZE, type VisibleTransactionsQuery } from '@/lib/schemas/billing-live';
 import type { ListBookingsQuery } from '@/lib/schemas/bookings';
 import type { CashReportPdfQuery, ListCashMovementsQuery } from '@/lib/schemas/cash';
 import type { ListAllExpiriesQuery } from '@/lib/schemas/expiries';
 import type { ListFlightsQuery } from '@/lib/schemas/flights';
 import type { InstructorCompensationQuery } from '@/lib/schemas/instructor-compensation';
 import type { ListPeopleQuery } from '@/lib/schemas/people';
-import { ledgerClubAmountCents, type ListTransactionsQuery } from '@/lib/schemas/transactions';
+import { ledgerClubAmountCents, type ListTransactionsQuery, type TransactionRowDto } from '@/lib/schemas/transactions';
 import { dateOnlyInZone, todayDateOnlyInZone } from '@/lib/zoned-time';
 import { hasPermission, type Actor } from '@/server/auth/rbac';
 import { listAccountMovements, type AccountStatementResult } from './accounts.service';
 import { listAircraft, sumFlightMinutesByAircraft } from './aircraft.service';
 import { getAirfieldBranding } from './app-settings.service';
+import { billingExportFingerprint } from './billing-export-fingerprint';
 import { listBookings } from './bookings.service';
 import { getCashReport, listCashMovements } from './cash.service';
 import { ValidationError } from './errors';
@@ -404,41 +406,54 @@ export async function exportTransactionsXlsx(actor: Actor, query: ListTransactio
   assertWithinExportCap(result.total);
 
   const locale = resolveLocale(query);
+  const { title, columns } = await transactionExportColumns(locale, false);
+  return toXlsxExport('transactions', title, columns, result.items);
+}
+
+/** Reread with the ledger's own permission and filters. Render exactly the DTOs compared here. */
+export async function exportVisibleTransactions(actor: Actor, query: VisibleTransactionsQuery, format: 'pdf' | 'xlsx') {
+  const { fingerprint, locale, ...filters } = query;
+  const page = await listTransactions(actor, { ...filters, pageSize: BILLING_PAGE_SIZE });
+  if (billingExportFingerprint(page.items) !== fingerprint) return null;
+
+  const { title, columns } = await transactionExportColumns(locale, true);
+  if (format === 'xlsx') return toXlsxExport('transactions', title, columns, page.items);
+
+  const pdfColumns: PdfColumn<TransactionRowDto>[] = columns.map(column => ({
+    header: column.header,
+    width: column.pdfWidth,
+    value: row => {
+      const value = column.value(row);
+      return typeof value === 'number' ? formatCents(Math.round(value * 100), locale) : value ?? '—';
+    },
+  }));
+  return toPdfExport('transactions', locale, await getAirfieldBranding(), title, null, pdfColumns, page.items, undefined, { cellPadding: 2.5 });
+}
+
+/** Both page downloads share the same eight columns. The older full Excel retains its original cell text. */
+async function transactionExportColumns(locale: AppLocale, visiblePage: boolean) {
   const messages = await loadMessages(locale);
   const t = createTranslator({ locale, messages, namespace: 'BillingPage' });
-  const tType = createTranslator({ locale, messages, namespace: 'AccountStatementPage' });
 
-  function statusLabel(row: (typeof result.items)[number]): string {
-    if (row.reversed) return t('table.statusOptions.reversed');
-    if (row.reversal) return t('table.statusOptions.reversal');
-    return t('table.statusOptions.registered');
+  function kindText(row: TransactionRowDto): string {
+    return row.source === 'ACCOUNT' && Object.hasOwn(ACCOUNT_MOVEMENT_TYPE_KEYS, row.kind)
+      ? t(`table.kinds.${row.kind as keyof typeof ACCOUNT_MOVEMENT_TYPE_KEYS}`)
+      : row.kind;
   }
-
-  function methodLabel(row: (typeof result.items)[number]): string | null {
-    if (!row.method) return null;
-    if (row.method === 'BANK_TRANSFER') return t('table.methods.BANK_TRANSFER');
-    if (row.method === 'POS') return t('table.methods.POS');
-    return t('table.methods.CASH');
-  }
-
-  /** The granular label (raw AccountMovementType or CashCategory name) — folded into Descrizione (story Billing-2), same as the console's own `kindLabel`: Tipo now carries the coarse bookType instead. */
-  function kindText(row: (typeof result.items)[number]): string {
-    return row.source === 'ACCOUNT' ? tType(`movementType.${ACCOUNT_MOVEMENT_TYPE_KEYS[row.kind as keyof typeof ACCOUNT_MOVEMENT_TYPE_KEYS]}`) : row.kind;
-  }
-
-  const columns: ExportColumn<(typeof result.items)[number]>[] = [
-    { header: t('table.date'), value: (row) => formatDateOnly(row.date, locale) },
-    { header: t('table.pilot'), value: (row) => row.personName },
-    { header: t('table.type'), value: (row) => t(`table.bookTypes.${row.bookType}`) },
-    { header: t('table.description'), value: (row) => (row.description ? `${kindText(row)} — ${row.description}` : kindText(row)) },
-    { header: t('table.method'), value: methodLabel },
-    // Review F7: club perspective, the SAME shared helper the console's own Entrate/Uscite cells call — never a second copy of the split.
-    { header: t('table.entrate'), value: (row) => (ledgerClubAmountCents(row) > 0 ? ledgerClubAmountCents(row) / 100 : null), numFmt: MONEY_NUM_FMT },
-    { header: t('table.uscite'), value: (row) => (ledgerClubAmountCents(row) < 0 ? -ledgerClubAmountCents(row) / 100 : null), numFmt: MONEY_NUM_FMT },
-    { header: t('table.status'), value: statusLabel },
+  const columns: (ExportColumn<TransactionRowDto> & { pdfWidth: number })[] = [
+    { header: t('table.date'), pdfWidth: 54, value: row => formatDateOnly(row.date, locale) },
+    { header: t('table.pilot'), pdfWidth: 64, value: row => row.personName },
+    { header: t('table.type'), pdfWidth: 55, value: row => {
+      const label = t(`table.bookTypes.${row.bookType}`);
+      return visiblePage && (row.bookType === 'DEPOSIT' || row.bookType === 'TRANSFER') ? `${label} — ${t('table.noResultImpact')}` : label;
+    } },
+    { header: t('table.description'), pdfWidth: 125, value: row => row.description ? `${kindText(row)} — ${row.description}` : kindText(row) },
+    { header: t('table.method'), pdfWidth: 57, value: row => row.method ? t(`table.methods.${row.method}`) : visiblePage && row.source === 'CASH' ? t('mobile.unattributedMethod') : null },
+    { header: t('table.entrate'), pdfWidth: 56, value: row => ledgerClubAmountCents(row) > 0 ? ledgerClubAmountCents(row) / 100 : null, numFmt: MONEY_NUM_FMT },
+    { header: t('table.uscite'), pdfWidth: 56, value: row => ledgerClubAmountCents(row) < 0 ? -ledgerClubAmountCents(row) / 100 : null, numFmt: MONEY_NUM_FMT },
+    { header: t('table.status'), pdfWidth: 56, value: row => t(`table.statusOptions.${row.reversed ? 'reversed' : row.reversal ? 'reversal' : 'registered'}`) },
   ];
-
-  return toXlsxExport('transactions', t('table.cardTitle'), columns, result.items);
+  return { title: t('table.cardTitle'), columns };
 }
 
 // --- Expiries dashboard (`GET /api/v1/expiries`) ----------------------------

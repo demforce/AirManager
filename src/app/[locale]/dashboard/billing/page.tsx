@@ -1,9 +1,10 @@
 import { PICKER_LIMIT } from '@/lib/picker';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { redirect } from '@/i18n/navigation';
-import { buildExportHref } from '@/lib/export-href';
+import { BILLING_PAGE_SIZE } from '@/lib/schemas/billing-live';
+import { billingExportFingerprint } from '@/server/services/billing-export-fingerprint';
 import type { BookTypeDto } from '@/lib/schemas/transactions';
-import { billingPeriodIsInverted, projectBillingCompensation, projectBillingNegativeBalances } from '@/lib/billing-live';
+import { billingPeriodError, projectBillingCompensation, projectBillingNegativeBalances } from '@/lib/billing-live';
 import { formatDateOnly } from '@/lib/time';
 import { hasPermission } from '@/server/auth/rbac';
 import { getSessionActor } from '@/server/auth/session';
@@ -22,15 +23,7 @@ type PageProps = {
   searchParams: Promise<{ page?: string; dateFrom?: string; dateTo?: string; bookType?: string; categoryId?: string; personQuery?: string; unattributed?: string }>;
 };
 
-/** The ledger's own page size. */
-const TX_PAGE_SIZE = 20;
-
-const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const BOOK_TYPES: readonly BookTypeDto[] = ['REVENUE', 'COST', 'DEPOSIT', 'TRANSFER'];
-
-function sanitizeDateParam(value: string | undefined): string | undefined {
-  return value && DATE_ONLY_PATTERN.test(value) ? value : undefined;
-}
 
 /**
  * Contabilità (epic 12, story 12.9; reworked story Billing-2) — AirOps-
@@ -70,11 +63,11 @@ export default async function BillingPage({ params, searchParams }: PageProps) {
     return;
   }
 
-  const dateFrom = sanitizeDateParam(sp.dateFrom);
-  const dateTo = sanitizeDateParam(sp.dateTo);
+  const dateFrom = sp.dateFrom || undefined;
+  const dateTo = sp.dateTo || undefined;
   const bookTypeParam = sp.bookType && (BOOK_TYPES as readonly string[]).includes(sp.bookType) ? (sp.bookType as BookTypeDto) : undefined;
-  const categoryId = sp.categoryId || undefined;
-  const personQuery = sp.personQuery || undefined;
+  const categoryId = typeof sp.categoryId === 'string' ? sp.categoryId.trim() || undefined : undefined;
+  const personQuery = typeof sp.personQuery === 'string' ? sp.personQuery.trim() || undefined : undefined;
   const unattributed = sp.unattributed === 'true';
 
   const peopleResult = await listPeople(actor, { page: 1, pageSize: PICKER_LIMIT + 1, profile: 'pilot-or-student', includeArchived: false });
@@ -89,13 +82,13 @@ export default async function BillingPage({ params, searchParams }: PageProps) {
   const negativeBalances = await getNegativeBalanceSummary(actor);
 
   const transactionFilters = { from: dateFrom, to: dateTo, personQuery, bookType: bookTypeParam, categoryId };
-  const txQuery = { ...transactionFilters, pageSize: TX_PAGE_SIZE, unattributed };
+  const txQuery = { ...transactionFilters, pageSize: BILLING_PAGE_SIZE, unattributed };
   let page = Math.max(1, Number.parseInt(sp.page ?? '1', 10) || 1);
   // An older bookmark can contain inverted dates. Keep its filters editable until
   // corrected rather than querying a different period or reporting a false count.
-  let result = billingPeriodIsInverted(dateFrom, dateTo) ? null : await listTransactions(actor, { ...txQuery, page });
+  let result = billingPeriodError(dateFrom, dateTo) ? null : await listTransactions(actor, { ...txQuery, page });
   if (result) {
-    const lastPage = Math.max(1, Math.ceil(result.total / TX_PAGE_SIZE));
+    const lastPage = Math.max(1, Math.ceil(result.total / BILLING_PAGE_SIZE));
     if (page > lastPage) {
       page = lastPage;
       result = await listTransactions(actor, { ...txQuery, page });
@@ -105,12 +98,7 @@ export default async function BillingPage({ params, searchParams }: PageProps) {
   const displayLocale: 'it' | 'en' = locale === 'en' ? 'en' : 'it';
   const t = await getTranslations('BillingPage');
 
-  const exportHref = result && buildExportHref('/api/v1/transactions', {
-    ...transactionFilters,
-    unattributed: unattributed ? 'true' : undefined,
-  }, locale);
-
-  const periodLabel = dateFrom && dateTo
+  const periodLabel = !result ? '' : dateFrom && dateTo
     ? `${formatDateOnly(dateFrom, displayLocale)} – ${formatDateOnly(dateTo, displayLocale)}`
     : dateFrom
       ? `${t('filters.dateFrom')} ${formatDateOnly(dateFrom, displayLocale)}`
@@ -132,7 +120,7 @@ export default async function BillingPage({ params, searchParams }: PageProps) {
     <main className="page fold-billing">
       <BillingLiveProvider
         key={JSON.stringify({ page, ...transactionFilters, unattributed })}
-        initial={{ asOf: asOf.toISOString(), transactions: result, summary, compensation: projectBillingCompensation(compensation), negativeBalances: { count: negativeBalances.count, top: projectBillingNegativeBalances(negativeBalances.top) } }}
+        initial={{ asOf: asOf.toISOString(), transactions: result && { ...result, fingerprint: billingExportFingerprint(result.items) }, summary, compensation: projectBillingCompensation(compensation), negativeBalances: { count: negativeBalances.count, top: projectBillingNegativeBalances(negativeBalances.top) } }}
         filters={filters}
       >
       <div className="page-head">
@@ -179,7 +167,6 @@ export default async function BillingPage({ params, searchParams }: PageProps) {
         filters={filters}
         personOptions={personOptions}
         categoryOptions={categoryOptions}
-        exportHref={exportHref}
         moneyLocale={displayLocale}
         locale={displayLocale}
         labels={{

@@ -1,13 +1,16 @@
-import type { BillingLiveResponseDto } from '@/lib/schemas/billing-live';
+import { billingLiveQuerySchema, type BillingLiveResponseDto } from '@/lib/schemas/billing-live';
 import type { InstructorCompensationSummaryItem } from '@/server/services/instructor-compensation.service';
 import type { NegativeBalanceItem } from '@/server/services/accounts.service';
 
 /** The wire contract and client snapshot share one schema. */
 export type BillingLiveSnapshot = BillingLiveResponseDto;
 
-/** The date inputs and ledger filters both use sortable YYYY-MM-DD strings. */
-export function billingPeriodIsInverted(from: string | undefined, to: string | undefined): boolean {
-  return Boolean(from && to && from > to);
+/** Validate bookmark dates against the same calendar contract as the export routes. */
+export function billingPeriodError(from?: string, to?: string): 'invalidDate' | 'invalidRange' | null {
+  const date = billingLiveQuerySchema.shape.from;
+  if ((from && !date.safeParse(from).success) || (to && !date.safeParse(to).success)) return 'invalidDate';
+  if (from && to && from > to) return 'invalidRange';
+  return null;
 }
 
 export type BillingCompensationRow = Pick<InstructorCompensationSummaryItem, 'personId' | 'firstName' | 'lastName' | 'mtdMinutes' | 'payoutRateCents' | 'owedMtdCents'>;

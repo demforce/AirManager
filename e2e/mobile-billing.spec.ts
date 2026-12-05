@@ -856,8 +856,8 @@ test.describe('Contabilità mobile (story 15.8a)', () => {
     await page.setViewportSize(PHONE);
     await gotoBilling(page);
     await page.getByTestId('export-menu-trigger').click();
-    await expect(page.getByTestId('export-menu-xls')).toHaveAttribute('href', /\/api\/v1\/transactions\?.*format=xlsx/);
-    await expect(page.getByTestId('export-menu-pdf')).toHaveAttribute('href', /\/api\/v1\/cash-report\/pdf\?/);
+    await expect(page.getByTestId('export-menu-xls')).toHaveAttribute('href', /\/api\/v1\/transactions\/visible\/xlsx\?/);
+    await expect(page.getByTestId('export-menu-pdf')).toHaveAttribute('href', /\/api\/v1\/transactions\/visible\/pdf\?/);
 
     // A `target="_blank"` entry inside a scrimmed sheet: the click must really
     // reach it and the export request must really leave. The popup's own
@@ -870,14 +870,15 @@ test.describe('Contabilità mobile (story 15.8a)', () => {
     const popupPromise = context.waitForEvent('page');
     await page.getByTestId('export-menu-xls').click();
     const popup = await popupPromise;
-    await expect.poll(() => requested.some((url) => url.includes('format=xlsx')), { timeout: 15_000 }).toBe(true);
+    await expect.poll(() => requested.some((url) => url.includes('/transactions/visible/xlsx?')), { timeout: 15_000 }).toBe(true);
     await popup.close();
   });
 
-  test('AC 8: il redesign vale anche per un attore NON admin, su una superficie non-admin', async ({ page }) => {
+  test('AC 8: un pilota apre il menu Esporta dal Registro voli filtrato, anche senza voli', async ({ page }) => {
     await login(page, PILOT_EMAIL);
     await page.setViewportSize(PHONE);
-    await page.goto('/it/dashboard/logbook');
+    // A filtered list offers Export even when the fresh pilot fixture has no flights.
+    await page.goto('/it/dashboard/logbook?dateFrom=2000-01-01');
     await expect(page.getByTestId('export-menu-trigger')).toHaveCount(1);
     await page.getByTestId('export-menu-trigger').click();
     const geometry = await page.evaluate(() => {

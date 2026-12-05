@@ -20,8 +20,8 @@ type BillingLiveContextValue = {
 
 const BillingLiveContext = createContext<BillingLiveContextValue | null>(null);
 
-function queryFor(filters: BillingFilters, page: number, pageSize: number): URLSearchParams {
-  const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+export function billingPageQuery(filters: BillingFilters, page: number): URLSearchParams {
+  const query = new URLSearchParams({ page: String(page) });
   if (filters.dateFrom) query.set('from', filters.dateFrom);
   if (filters.dateTo) query.set('to', filters.dateTo);
   if (filters.bookType) query.set('bookType', filters.bookType);
@@ -76,7 +76,8 @@ export function BillingLiveProvider({ initial, filters, children }: { initial: B
     const sequence = requestSequence.current;
     const controller = new AbortController();
     activeRequest.current = controller;
-    const query = queryFor(filters, page, pageSize);
+    const query = billingPageQuery(filters, page);
+    query.set('pageSize', String(pageSize));
     try {
       const response = await fetch(`/api/v1/billing-view?${query.toString()}`, { cache: 'no-store', signal: controller.signal });
       if (!response.ok) throw new Error(`Billing reconciliation failed: HTTP ${response.status}`);

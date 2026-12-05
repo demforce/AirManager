@@ -2032,6 +2032,7 @@
       "noResultImpact": "does not affect the result"
     },
     "filters": {
+      "invalidDate": "Enter a valid date or clear the filters.",
       "dateFrom": "From",
       "dateTo": "To",
       "bookType": "Type",
@@ -2047,9 +2048,11 @@
     "exportMenu": {
       "label": "Export",
       "xlsLabel": "Transactions (Excel)",
-      "pdfLabel": "Cash report (PDF)"
+      "pdfLabel": "Transactions (PDF)",
+      "stale": "The displayed transactions have changed. Return to Billing, refresh the table and select Export again."
     },
     "byCategory": {
+      "reportPdf": "Cash report (PDF)",
       "title": "Cash by category",
       "sub": "{month}",
       "empty": "No movements recorded this month.",

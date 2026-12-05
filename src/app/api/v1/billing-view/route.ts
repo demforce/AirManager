@@ -3,6 +3,7 @@ import { billingLiveQuerySchema, type BillingLiveResponseDto } from '@/lib/schem
 import { getBillingSummary } from '@/server/services/billing-summary.service';
 import { getCompensationSummary } from '@/server/services/instructor-compensation.service';
 import { getNegativeBalanceSummary } from '@/server/services/accounts.service';
+import { billingExportFingerprint } from '@/server/services/billing-export-fingerprint';
 import { listTransactions } from '@/server/services/transactions.service';
 import { projectBillingCompensation, projectBillingNegativeBalances } from '@/lib/billing-live';
 
@@ -24,7 +25,7 @@ export const GET = apiRoute({
 
     return {
       asOf: asOf.toISOString(),
-      transactions,
+      transactions: { ...transactions, fingerprint: billingExportFingerprint(transactions.items) },
       summary,
       compensation: projectBillingCompensation(compensation),
       negativeBalances: { count: negativeBalances.count, top: projectBillingNegativeBalances(negativeBalances.top) },

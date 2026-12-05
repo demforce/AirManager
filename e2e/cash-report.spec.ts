@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import ExcelJS from 'exceljs';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { todayRome } from './helpers';
@@ -37,9 +39,9 @@ async function createCategory(page: Page, name: string): Promise<string> {
 }
 
 /** Records a manual movement via the API. */
-async function recordMovement(page: Page, categoryId: string, amountCents: number, effectiveDate: string): Promise<void> {
+async function recordMovement(page: Page, categoryId: string, amountCents: number, effectiveDate: string, description?: string): Promise<void> {
   const response = await page.request.post('/api/v1/cash-movements', {
-    data: { categoryId, amountCents, paymentMethod: 'CASH', effectiveDate },
+    data: { categoryId, amountCents, paymentMethod: 'CASH', effectiveDate, description },
   });
   expect(response.status()).toBe(201);
 }
@@ -65,13 +67,13 @@ test.describe('Financial report over the cash ledger — per-category via billin
     await expect(row).toContainText(/60,00\s€/);
   });
 
-  test('"Report cassa (PDF)" from billing\'s ExportMenu downloads (200, application/pdf), defaulting to the current month when no period filter is applied (AC 2, story 10.2)', async ({
+  test('"Report cassa (PDF)" from the cash by category section downloads (200, application/pdf), defaulting to the current month when no period filter is applied (AC 2, story 10.2)', async ({
     page,
   }) => {
     await loginExpectingDashboard(page, ADMIN_EMAIL);
     await page.goto('/it/dashboard/billing');
-    await page.getByRole('button', { name: 'Esporta' }).click();
-    const pdfLink = page.getByRole('link', { name: 'Report di cassa (PDF)' });
+    const pdfLink = page.getByTestId('billing-cash-report-pdf');
+    await expect(pdfLink).toHaveAccessibleName('Report di cassa (PDF)');
     const href = await pdfLink.getAttribute('href');
     expect(href).toContain('/api/v1/cash-report/pdf');
 
@@ -112,7 +114,7 @@ test.describe('Financial report over the cash ledger — per-category via billin
     expect(downloads).toEqual([]);
 
     for (const [id, filename] of [
-      ['export-menu-pdf', /^airmanager-cash-report-\d{4}-\d{2}-\d{2}\.pdf$/],
+      ['export-menu-pdf', /^airmanager-transactions-\d{4}-\d{2}-\d{2}\.pdf$/],
       ['export-menu-xls', /^airmanager-transactions-\d{4}-\d{2}-\d{2}\.xlsx$/],
     ] as const) {
       await trigger.click();
@@ -141,4 +143,49 @@ test.describe('Financial report over the cash ledger — per-category via billin
     const body = await response.json();
     expect(body.error.code).toBe('FORBIDDEN');
   });
+});
+
+test('the transaction downloads follow the current page and refuse changed rows', async ({ page }) => {
+  await loginExpectingDashboard(page, ADMIN_EMAIL);
+  const categoryId = await createCategory(page, `Page export ${Date.now()}`);
+  const date = todayRome();
+  // An earlier value date makes TXN01 the only row on page two independently of clock resolution.
+  for (let i = 1; i <= 21; i++) {
+    await recordMovement(page, categoryId, i, i === 1 ? '2000-01-01' : date, `TXN${String(i).padStart(2, '0')}`);
+  }
+  await page.goto(`/en/dashboard/billing?categoryId=%20${categoryId}%20&page=2`);
+  const visibleRows = page.getByTestId('transaction-row');
+  await expect(visibleRows).toHaveCount(1);
+  await expect(visibleRows.first()).toContainText('TXN01');
+  await page.getByTestId('export-menu-trigger').click();
+  const urls = [];
+  for (const [selector, ext] of [['export-menu-pdf', 'pdf'], ['export-menu-xls', 'xlsx']] as const) {
+    const href = await page.getByTestId(selector).getAttribute('href');
+    const params = new URL(href!, page.url()).searchParams;
+    expect(params.get('page')).toBe('2');
+    expect(params.get('categoryId')).toBe(categoryId);
+    const response = await page.request.get(href!);
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-disposition']).toContain(`.${ext}"`);
+    const bytes = await response.body();
+    if (ext === 'pdf') {
+      const text = execFileSync('pdftotext', ['-raw', '-', '-'], { input: bytes, encoding: 'utf8' });
+      expect(text.match(/TXN[0-9]{2}/g)).toEqual(['TXN01']);
+    } else {
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(bytes as unknown as Parameters<typeof workbook.xlsx.load>[0]);
+      const sheet = workbook.worksheets[0]!;
+      expect(sheet.rowCount).toBe(2);
+      expect(sheet.getRow(2).getCell(4).text).toMatch(/ — TXN01$/);
+      expect(sheet.getRow(2).getCell(6).value).toBe(0.01);
+    }
+    urls.push(href!);
+  }
+  await recordMovement(page, categoryId, 99, date);
+  for (const url of urls) {
+    const stale = await page.request.get(url);
+    expect(stale.status()).toBe(409);
+    expect(stale.headers()['content-disposition']).toBeUndefined();
+    expect(await stale.text()).toBe('The displayed transactions have changed. Return to Billing, refresh the table and select Export again.');
+  }
 });
