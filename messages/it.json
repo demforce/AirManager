@@ -2202,6 +2202,8 @@
       "fleetUtilization": "Utilizzo flotta"
     },
     "charts": {
+      "monthlyData": "Dati mensili",
+      "month": "Mese",
       "revenue": {
         "title": "Ricavi maturati",
         "sub": "{count, plural, one {ultimo mese} other {ultimi # mesi}} · €"

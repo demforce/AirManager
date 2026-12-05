@@ -280,6 +280,38 @@ test.describe('Reports / Statistiche (story 12.10)', () => {
     expect(monthSeries.series.months).toHaveLength(6);
   });
 
+  test('monthly chart data is readable by keyboard in both locales and periods', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    for (const [locale, period, width, label] of [
+      ['it', 'month', 1366, 'Dati mensili'],
+      ['en', 'year', 320, 'Monthly data'],
+    ] as const) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto(`/${locale}/dashboard/reports?period=${period}`);
+      const { series } = await fetchStats(page, period);
+      const toggle = page.locator('summary').filter({ hasText: label });
+      const table = page.getByRole('table', { name: label });
+      await expect(table).toBeHidden();
+      await toggle.press('Enter');
+      await expect(table).toBeVisible();
+      await expect(table.getByRole('columnheader')).toHaveText(locale === 'it'
+        ? ['Mese', 'Ricavi maturati', 'Ore volate (h:mm)']
+        : ['Month', 'Earned revenue', 'Hours flown (h:mm)']);
+      const intlLocale = locale === 'it' ? 'it-IT' : 'en-IE';
+      const months = new Intl.DateTimeFormat(intlLocale, { month: 'long', year: 'numeric', timeZone: 'UTC' });
+      const euros = new Intl.NumberFormat(intlLocale, { style: 'currency', currency: 'EUR', useGrouping: 'always' });
+      await expect(table.getByRole('rowheader')).toHaveText(series.months.map(month => months.format(new Date(`${month}-01T00:00:00Z`))));
+      const rows = table.locator('tbody tr');
+      await expect(rows).toHaveCount(period === 'month' ? 6 : 12);
+      for (let i = 0; i < series.months.length; i++) {
+        await expect(rows.nth(i).getByRole('cell')).toHaveText([euros.format(series.revenueCents[i]! / 100), formatMinutesHm(series.flightMinutes[i]!)]);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+      await toggle.press('Space');
+      await expect(table).toBeHidden();
+    }
+  });
+
   test('RBAC: a pilot is redirected away from the page, and the API answers 403 (AC 4)', async ({ page }) => {
     await loginExpectingDashboard(page, PILOT_EMAIL);
 

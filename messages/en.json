@@ -2202,6 +2202,8 @@
       "fleetUtilization": "Fleet utilization"
     },
     "charts": {
+      "monthlyData": "Monthly data",
+      "month": "Month",
       "revenue": {
         "title": "Earned revenue",
         "sub": "{count, plural, one {last month} other {last # months}} · €"
