@@ -653,7 +653,7 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
     {
       header: t('list.table.route'),
       value: (row) => (row.departureAirfield && row.arrivalAirfield ? `${row.departureAirfield} -> ${row.arrivalAirfield}` : ''),
-      width: 63,
+      width: 65,
     },
     {
       // Space around the en-dash (unlike the registry's bare `–`, story 11.2's
@@ -675,9 +675,9 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
         const pic = flightPicPerson(row);
         return pic ? `${pic.lastName} ${pic.firstName}` : '';
       },
-      width: 47,
+      width: 46,
     },
-    { header: t('list.table.amount'), value: (row) => formatCents(row.breakdown.totalAmountCents, locale), width: 49.5 },
+    { header: t('list.table.amount'), value: (row) => formatCents(row.breakdown.totalAmountCents, locale), width: 48.5 },
   ];
 
   // Totals over EVERY row this export actually carries (AC 2, Dev Notes:
@@ -691,7 +691,7 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
   return toPdfExport('flights', locale, branding, t('title'), subtitle, columns, result.items, [
     { label: t('pdf.totalDuration'), value: formatMinutes(totalMinutes) },
     { label: t('pdf.totalAmount'), value: formatCents(totalAmountCents, locale) },
-  ], { cellPadding: 3 });
+  ], { cellPadding: 2.5 });
 }
 
 // --- Expiry dashboard (`GET /api/v1/expiries/pdf`) --------------------------

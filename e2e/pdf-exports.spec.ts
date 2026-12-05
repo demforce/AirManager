@@ -100,7 +100,7 @@ async function registerFlight(
   const takeoffAt = `${flightDate}T10:00:00.000Z`;
   const landingAt = new Date(new Date(takeoffAt).getTime() + minutes * 60_000).toISOString();
   const response = await page.request.post('/api/v1/flights', {
-    data: { ...rest, departureAirfield: 'Base Airfield', arrivalAirfield: 'Base Airfield', takeoffAt, landingAt, force: true },
+    data: { ...rest, departureAirfield: 'Campo 027', arrivalAirfield: 'Aviosuperficie di collaudo', takeoffAt, landingAt, force: true },
   });
   expect(response.status()).toBe(201);
 }
@@ -203,7 +203,9 @@ test.describe('PDF exports (Story 10.2, FR-40)', () => {
       const pages = execFileSync('pdftotext', ['-raw', '-', '-'], { input: body, encoding: 'utf8' }).trimEnd().split('\f');
       if (route.filenamePrefix === 'flights') {
         // The only flight is flown by the pilot, who appears in both the person and PIC cells.
-        expect(pages.join(' ').split(/\s+/).filter(word => word === pilot.firstName)).toHaveLength(2);
+        const words = pages.join(' ').split(/\s+/);
+        expect(words.filter(word => word === pilot.firstName)).toHaveLength(2);
+        expect(words.join(' ')).toContain('Campo 027 -> Aviosuperficie');
       }
       for (const content of pages) {
         expect(content, route.filenamePrefix).toContain('Flying Club Sabaudia');
