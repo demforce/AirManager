@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { ensureValidSeedExpiries } from './helpers';
@@ -199,6 +200,11 @@ test.describe('PDF exports (Story 10.2, FR-40)', () => {
       );
       const body = await response.body();
       expect(body.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+      const pages = execFileSync('pdftotext', ['-raw', '-', '-'], { input: body, encoding: 'utf8' }).trimEnd().split('\f');
+      for (const content of pages) {
+        expect(content, route.filenamePrefix).toContain('Flying Club Sabaudia');
+        expect(content, route.filenamePrefix).toContain('01934860592');
+      }
     }
   });
 

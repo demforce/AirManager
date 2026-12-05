@@ -126,3 +126,64 @@ describe('renderReportPdf (story 17.7)', () => {
     expect(pages[1]).toContain('Pag. 2 di 2');
   });
 });
+
+describe('Flying Club Sabaudia stationery', () => {
+  it('repeats the club, report title, legal contact and actual page number on each sheet', async () => {
+    const pdf = await renderReportPdf({
+      ...props(Array.from({ length: 72 }, (_, id) => ({ id, status: 'Élodie Łódź' }))),
+      title: 'Registro voli', subtitle: 'Periodo sintetico',
+    });
+    const pages = pageTexts(pdf);
+    expect(pages.length).toBeGreaterThan(1);
+    for (const [index, page] of pages.entries()) {
+      for (const value of ['Flying Club Sabaudia', 'Registro voli', 'FLYING CLUB SABAUDIA SSD ARL',
+        'Strada Provinciale Litoranea, 8258', '04016 Sabaudia (LT)', 'Italia', 'info@flysabaudia.com',
+        '+39 327 7142796', '01934860592', 'volaresabaudia.it', `Pag. ${index + 1} di ${pages.length}`]) {
+        expect(page).toContain(value);
+      }
+    }
+    const info = execFileSync('pdfinfo', ['-'], { input: pdf, encoding: 'utf8' });
+    expect(info).toMatch(/Title:\s+Registro voli/);
+    expect(info).toMatch(/Author:\s+Flying Club Sabaudia/);
+  });
+
+  it('continues a multiline statement on branded pages without losing entries or totals', async () => {
+    const marks = Array.from({ length: 64 }, (_, i) => `N${String(i + 1).padStart(2, '0')}`);
+    const fields = ['Date', 'Type', 'Description', 'Amount', 'Balance', 'Registered by'];
+    const pdf = await renderReportPdf({
+      ...props([]), title: 'Account statement', rows: ['Opening transaction', marks.join('\n'), 'Following transaction'],
+      columns: fields.map(header => ({ header, value: (note: string) => header === 'Description' ? note : '—' })),
+      totals: [{ label: 'Closing balance', value: '€ 12' }],
+    });
+    const pages = pageTexts(pdf);
+    expect(pages).toHaveLength(2);
+    expect(pages.join(' ').match(/N\d{2}/g)).toEqual(marks);
+    for (const [i, page] of pages.entries()) {
+      expect(page).toMatch(/N\d{2}/);
+      expect(page).toContain('Account statement');
+      expect(page).toContain(`Pag. ${i + 1} di 2`);
+    }
+    expect(pages[0]).toContain('Opening transaction');
+    expect(pages.at(-1)).toContain('Following transaction');
+    expect(pages.at(-1)).toContain('Closing balance: € 12');
+  });
+
+  it('prints the light AirManager chevron and underline inside the dark tile on every page', async () => {
+    const pdf = await renderReportPdf(props(Array.from({ length: 60 }, (_, id) => ({ id, status: 'ok' }))));
+    const pages = pageTexts(pdf);
+    expect(pages.length).toBeGreaterThan(1);
+    for (let i = 1; i <= pages.length; i++) {
+      // At 144 dpi the 30 pt mark is 60 px. Crop it from the actual printed sheet.
+      const raster = execFileSync('pdftoppm', ['-f', String(i), '-l', String(i), '-singlefile',
+        '-gray', '-r', '144', '-x', '72', '-y', '56', '-W', '60', '-H', '60', '-'], { input: pdf });
+      const header = Buffer.from('P5\n60 60\n255\n');
+      expect(raster.subarray(0, header.length)).toEqual(header);
+      const pixel = (x: number, y: number) => raster[header.length + y * 60 + x];
+      expect(pixel(30, 23)).toBeGreaterThan(220); // chevron
+      expect(pixel(30, 37)).toBeGreaterThan(220); // rounded underline
+      expect(pixel(30, 33)).toBeLessThan(55); // gap
+      expect(pixel(7, 30)).toBeLessThan(55); // dark tile
+      expect(pixel(0, 0)).toBeGreaterThan(220); // rounded outside corner
+    }
+  });
+});

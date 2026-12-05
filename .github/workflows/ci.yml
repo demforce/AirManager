@@ -118,6 +118,10 @@ jobs:
       - name: Install Playwright browser
         run: npx playwright install --with-deps chromium
 
+      - name: Ensure Poppler for the PDF download checks
+        if: matrix.mode == 'normal'
+        run: command -v pdftotext || (sudo apt-get update && sudo apt-get install -y poppler-utils)
+
       - name: Complete normal-mode browser regression
         if: matrix.mode == 'normal'
         run: npm run test:e2e
