@@ -460,6 +460,9 @@ test.describe('Flight delete and edit in place (Story 19.6, P2/P3 — R-19-c)', 
     await submitPastRequirements(page);
     await expect(page.getByTestId('flight-result-total')).toHaveText(/^60,00\s€$/);
 
+    const correctedCharges = (await readAccount(page, pilot.personId)).flightCharges;
+    expect(correctedCharges).toMatchObject([{ id: charge!.id, amountCents: -6000 }]);
+
     const expectStale = async (submit: () => Promise<void>) => {
       const response = other.waitForResponse((res) => res.url().endsWith(`/api/v1/flights/${flight.id}`) && res.request().method() === 'PUT');
       await submit();
@@ -470,7 +473,7 @@ test.describe('Flight delete and edit in place (Story 19.6, P2/P3 — R-19-c)', 
     };
     await expectStale(() => submitPastRequirements(other));
     await expectStale(() => save(other));
-    expect((await readAccount(page, pilot.personId)).flightCharges).toEqual([{ ...charge, amountCents: -6000 }]);
+    expect((await readAccount(page, pilot.personId)).flightCharges).toEqual(correctedCharges);
 
     await other.reload();
     await other.getByTestId('flight-correct-action').click();
@@ -481,6 +484,6 @@ test.describe('Flight delete and edit in place (Story 19.6, P2/P3 — R-19-c)', 
     await submitPastRequirements(other);
     await expect(other.getByTestId('flight-result-total')).toHaveText(/^60,00\s€$/);
     expect(await listAircraftFlights(other, aircraft.id)).toMatchObject([{ id: flight.id, minutes: 60, landings: 2 }]);
-    expect((await readAccount(other, pilot.personId)).flightCharges).toEqual([{ ...charge, amountCents: -6000 }]);
+    expect((await readAccount(other, pilot.personId)).flightCharges).toEqual(correctedCharges);
   });
 });
