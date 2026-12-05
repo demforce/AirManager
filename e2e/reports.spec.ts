@@ -291,8 +291,17 @@ test.describe('Reports / Statistiche (story 12.10)', () => {
       const { series } = await fetchStats(page, period);
       const toggle = page.locator('summary').filter({ hasText: label });
       const table = page.getByRole('table', { name: label });
+      await expect(toggle).toBeVisible();
+      await expect(toggle).toBeEnabled();
       await expect(table).toBeHidden();
-      await toggle.press('Enter');
+      const yearLink = page.getByTestId('reports-period-year');
+      await yearLink.focus();
+      await expect(yearLink).toBeFocused();
+      await page.keyboard.press('Tab');
+      // Chromium makes the horizontally scrollable KPI row a tab stop on narrow screens.
+      if (await page.locator('.kpi-row:focus').count()) await page.keyboard.press('Tab');
+      await expect(toggle).toBeFocused();
+      await page.keyboard.press('Enter');
       await expect(table).toBeVisible();
       await expect(table.getByRole('columnheader')).toHaveText(locale === 'it'
         ? ['Mese', 'Ricavi maturati', 'Ore volate (h:mm)']
@@ -307,7 +316,8 @@ test.describe('Reports / Statistiche (story 12.10)', () => {
         await expect(rows.nth(i).getByRole('cell')).toHaveText([euros.format(series.revenueCents[i]! / 100), formatMinutesHm(series.flightMinutes[i]!)]);
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
-      await toggle.press('Space');
+      await expect(toggle).toBeFocused();
+      await page.keyboard.press('Space');
       await expect(table).toBeHidden();
     }
   });
