@@ -353,6 +353,9 @@ function assertPersonHasActiveFlyingProfile(person: TargetPerson): void {
 /** A booking's instructor as the write paths need it: the profile written on the row, the person who holds it (the lock and the R-19-o predicates, story 19.10) and the name a requirement of theirs is labelled with. */
 type BookingInstructor = { profileId: string; personId: string; name: string };
 
+const ARCHIVED_INSTRUCTOR_MESSAGE = 'This instructor is archived.';
+const ACTIVE_INSTRUCTOR_REQUIRED_MESSAGE = 'Only an active instructor may book an aircraft on behalf of another person.';
+
 /** The indicated instructor's 404/409 — staff `createBooking` and the approval re-check (story 16.3, ops F4) — returning the instructor `createBooking` writes. */
 async function assertActiveInstructorProfile(client: Prisma.TransactionClient, instructorProfileId: string): Promise<BookingInstructor> {
   const instructorProfile = await client.instructorProfile.findUnique({
@@ -363,7 +366,7 @@ async function assertActiveInstructorProfile(client: Prisma.TransactionClient, i
     throw new NotFoundError('Instructor profile not found.');
   }
   if (instructorProfile.person.archivedAt !== null) {
-    throw new ConflictError('This instructor is archived.');
+    throw new ConflictError(ARCHIVED_INSTRUCTOR_MESSAGE);
   }
   if (instructorProfile.deactivatedAt !== null) {
     throw new ConflictError('This instructor profile is deactivated.');
@@ -406,9 +409,8 @@ function assertInstructorIsNotThePerson(instructor: BookingInstructor | null, pe
  * The `InstructorProfile` lock of story 16.3 is gone: `personId` is unique on
  * it, so whoever writes a booking of that instructor locks its holder's
  * `Person` row here — a second table to keep in the census, and nothing more.
- * The rows exist by construction (FKs on `Booking`), so there is no 404 to
- * raise: the lock's result is never read, the effect IS the lock — same idiom
- * as the `Account` lock of `accounts.service.ts#recordAdjustment`.
+ * A create or approval uses the locked instructor row's archive state: a
+ * concurrent archive may have committed while this writer was waiting.
  *
  * Returns the booking person's OWN instructor profile id (the "instructor
  * elsewhere" half of its R-19-o predicate, {@link findBookingConflict}), read
@@ -425,9 +427,19 @@ function assertInstructorIsNotThePerson(instructor: BookingInstructor | null, pe
  * same person (a flight, an expiry, an account movement) is never blocked by
  * a booking transaction.
  */
-async function lockBookingPeople(tx: Prisma.TransactionClient, personId: string, instructorPersonId: string | null): Promise<string | null> {
+async function lockBookingPeople(
+  tx: Prisma.TransactionClient,
+  personId: string,
+  instructorPersonId: string | null,
+  instructorCheck?: 'own' | 'staff',
+): Promise<string | null> {
   const personIds = instructorPersonId !== null && instructorPersonId !== personId ? [personId, instructorPersonId] : [personId];
-  await tx.$queryRaw`SELECT "id" FROM "Person" WHERE "id" IN (${Prisma.join(personIds)}) ORDER BY "id" FOR NO KEY UPDATE`;
+  const locked = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
+    SELECT "id", "archivedAt" FROM "Person" WHERE "id" IN (${Prisma.join(personIds)}) ORDER BY "id" FOR NO KEY UPDATE`;
+  if (instructorCheck && locked.some((row) => row.id === instructorPersonId && row.archivedAt !== null)) {
+    if (instructorCheck === 'own') throw new ForbiddenError(ACTIVE_INSTRUCTOR_REQUIRED_MESSAGE);
+    throw new ConflictError(ARCHIVED_INSTRUCTOR_MESSAGE);
+  }
   const ownInstructorProfile = await tx.instructorProfile.findUnique({ where: { personId }, select: { id: true } });
   return ownInstructorProfile?.id ?? null;
 }
@@ -814,7 +826,7 @@ export async function createBooking(actor: Actor, input: CreateBookingInput): Pr
       });
       const actorInstructorProfile = actorPerson?.instructorProfile ?? null;
       if (!actorPerson || actorPerson.archivedAt !== null || !actorInstructorProfile || actorInstructorProfile.deactivatedAt !== null) {
-        throw new ForbiddenError('Only an active instructor may book an aircraft on behalf of another person.');
+        throw new ForbiddenError(ACTIVE_INSTRUCTOR_REQUIRED_MESSAGE);
       }
       if (input.instructorProfileId !== actorInstructorProfile.id) {
         throw new ForbiddenError('An instructor may only indicate their own instructorProfileId when booking for someone else.');
@@ -908,7 +920,7 @@ export async function createBooking(actor: Actor, input: CreateBookingInput): Pr
     // (story 16.3; R-19-o since story 19.10): semi-open `[startsAt, endsAt)` —
     // two bookings that merely touch at the boundary do NOT overlap — and only
     // an APPROVED booking occupies a slot (story 12.2), see `findBookingConflict`.
-    const personInstructorProfileId = await lockBookingPeople(tx, input.personId, instructor?.personId ?? null);
+    const personInstructorProfileId = await lockBookingPeople(tx, input.personId, instructor?.personId ?? null, canManageAny ? 'staff' : 'own');
     const conflict = await findBookingConflict(tx, {
       aircraftId: input.aircraftId,
       personId: input.personId,
@@ -1648,7 +1660,7 @@ export async function transitionBooking(actor: Actor, bookingId: string, input: 
         );
       }
 
-      const personInstructorProfileId = await lockBookingPeople(tx, existing.personId, instructor?.personId ?? null);
+      const personInstructorProfileId = await lockBookingPeople(tx, existing.personId, instructor?.personId ?? null, 'staff');
       const conflict = await findBookingConflict(tx, {
         aircraftId: existing.aircraftId,
         personId: existing.personId,

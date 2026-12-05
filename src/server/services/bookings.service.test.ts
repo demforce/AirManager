@@ -1418,7 +1418,7 @@ describe('updateBooking (Story 7.3, AC 1/2)', () => {
     expect(strings.join('?')).toContain('ORDER BY');
     expect(joined.values.slice().sort()).toEqual(['aircraft_1', 'aircraft_2']);
     const [personStrings, personIds] = queryRawMock.mock.calls[2] as unknown as [TemplateStringsArray, { values: string[] }];
-    expect(personStrings.join('?')).toBe('SELECT "id" FROM "Person" WHERE "id" IN (?) ORDER BY "id" FOR NO KEY UPDATE');
+    expect(personStrings.join('?').trim()).toBe('SELECT "id", "archivedAt" FROM "Person" WHERE "id" IN (?) ORDER BY "id" FOR NO KEY UPDATE');
     expect(personIds.values).toEqual(['person_pilot']);
   });
 
@@ -2145,7 +2145,7 @@ describe('Story 16.3 — person/instructor overlap on the three write paths (ops
       // The Booking/Aircraft locks stay FOR UPDATE; the people one is FOR NO
       // KEY UPDATE (lead decision 2026-09-27, `lockBookingPeople`).
       expect(sqls.slice(0, personLock).every((sql) => /FOR UPDATE$/.test(sql.trim()))).toBe(true);
-      expect(sqls[personLock]).toBe('SELECT "id" FROM "Person" WHERE "id" IN (?) ORDER BY "id" FOR NO KEY UPDATE');
+      expect(sqls[personLock]?.trim()).toBe('SELECT "id", "archivedAt" FROM "Person" WHERE "id" IN (?) ORDER BY "id" FOR NO KEY UPDATE');
       expect((queryRawMock.mock.calls[personLock]![1] as unknown as { values: string[] }).values).toEqual([PATH_PERSON[path], 'person_instructor']);
       expect(queryRawMock.mock.invocationCallOrder[personLock]!).toBeLessThan(bookingFindFirstMock.mock.invocationCallOrder[0]!);
     },
@@ -2219,6 +2219,26 @@ describe('Story 16.3 — the approval re-checks WHO is approved, with createBook
     expect(shapeOf(onApprove)).toEqual(shapeOf(onCreate));
     expect(bookingUpdateManyMock).not.toHaveBeenCalled();
   });
+
+  it.each(['staff create', 'own create', 'approve'] as const)(
+    '%s: an instructor archived while the booking waits for its Person lock cannot take a new lesson slot',
+    async (path) => {
+      const instructorProfileId = 'instr_profile_1';
+      instructorProfileFindUnique.mockResolvedValue(instructorProfileRow(instructorProfileId));
+      personFindUnique.mockImplementation(async ({ where }) => where.id === 'person_instructor' ? ACTIVE_INSTRUCTOR_ACTOR_PERSON : ACTIVE_STUDENT_PERSON);
+      if (path === 'approve') mockBookingLock({ status: 'PENDING', instructorProfileId });
+      queryRaw.mockResolvedValueOnce(LOCKED_OPERATIONAL_AIRCRAFT);
+      queryRaw.mockResolvedValueOnce([{ id: 'person_instructor', archivedAt: new Date('2026-01-01') }]);
+
+      const action = path === 'approve'
+        ? transitionBooking(adminActor(), 'booking_1', { to: 'APPROVED' })
+        : createBooking(path === 'staff create' ? adminActor() : instructorActor(), baseInput({ personId: 'person_student', instructorProfileId }));
+
+      await expect(action).rejects.toBeInstanceOf(path === 'own create' ? ForbiddenError : ConflictError);
+      expect(bookingCreateMock).not.toHaveBeenCalled();
+      expect(bookingUpdateManyMock).not.toHaveBeenCalled();
+    },
+  );
 
   it('rejects an archived lesson instructor on staff creation and pending approval even with an active instructor profile', async () => {
     instructorProfileFindUnique.mockResolvedValue(instructorProfileRow('instr_profile_1', {
