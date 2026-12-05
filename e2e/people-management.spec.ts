@@ -152,6 +152,63 @@ test.describe('Pilots registry with archiving (Story 12.6, rebuilt from Story 2.
     });
   }
 
+  test('pilot row actions are disarmed across searches and browser history', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    await page.goto('/it/dashboard/pilots');
+    const toggle = page.locator('[data-testid^="pilot-suspend-toggle-"]:visible').first();
+    await expect(toggle).toBeVisible();
+    const personId = (await toggle.getAttribute('data-testid'))!.replace('pilot-suspend-toggle-', '');
+    const name = await page.getByTestId('pilot-name-' + personId).innerText();
+    const search = page.getByTestId('pilots-search');
+    const confirm = page.getByTestId('pilot-suspend-confirm-' + personId);
+    const action = page.getByTestId('pilot-suspend-toggle-' + personId);
+    const prefix = name.trim().split(/\s/)[0]!;
+    await search.fill(prefix);
+    await expect(page).toHaveURL(url => url.searchParams.get('q') === prefix);
+    await action.click();
+    await expect(confirm).toBeVisible();
+
+    await page.goBack();
+    await expect(search).toHaveValue('');
+    await expect(action).toBeVisible();
+    await expect(confirm).toHaveCount(0);
+    await action.click();
+    await expect(confirm).toBeVisible();
+    await page.goForward();
+    await expect(search).toHaveValue(prefix);
+    await expect(action).toBeVisible();
+    await expect(confirm).toHaveCount(0);
+  });
+
+  test('pilot sheet stays closed when a previous search comes back', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    await page.goto('/it/dashboard/pilots');
+    const row = page.getByTestId(/^mobile-pilot-row-/).first();
+    await expect(row).toBeVisible();
+    const query = 'absent-sheet-' + Date.now();
+    const matches = (url: URL) => url.searchParams.get('q') === query;
+    let release!: () => void;
+    const resume = new Promise<void>(resolve => { release = resolve; });
+    await page.route(matches, async route => { await resume; await route.continue(); });
+    const sheet = page.getByTestId('mobile-pilot-sheet');
+    try {
+      const request = page.waitForRequest(req => matches(new URL(req.url())));
+      await page.getByTestId('pilots-search').fill(query);
+      await request;
+      await row.click();
+      await expect(sheet).toBeVisible();
+    } finally {
+      release();
+    }
+    await expect(page.getByTestId('mobile-pilots-empty')).toBeVisible();
+    await expect(sheet).toHaveCount(0);
+    await page.goBack();
+    await expect(row).toBeVisible();
+    await expect(sheet).toHaveCount(0);
+    await page.unroute(matches);
+  });
+
   test('archiving a pilot (via the editor) removes them from the default list and shows them with the archived filter (AC 4/2)', async ({
     page,
   }) => {
