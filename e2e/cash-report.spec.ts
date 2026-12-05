@@ -97,6 +97,42 @@ test.describe('Financial report over the cash ledger — per-category via billin
     expect(body.categories).toEqual([]);
   });
 
+  test('both export choices remain clickable outside a short filtered ledger and download named files', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    await page.goto('/it/dashboard/billing?dateFrom=2091-02-01&dateTo=2091-02-02');
+    await expect(page.getByTestId('billing-empty')).toBeVisible();
+    const trigger = page.getByRole('button', { name: 'Esporta' });
+    const downloads: string[] = [];
+    page.on('download', (download) => downloads.push(download.suggestedFilename()));
+
+    await trigger.click();
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+    expect(downloads).toEqual([]);
+
+    for (const [id, filename] of [
+      ['export-menu-pdf', /^airmanager-cash-report-\d{4}-\d{2}-\d{2}\.pdf$/],
+      ['export-menu-xls', /^airmanager-transactions-\d{4}-\d{2}-\d{2}\.xlsx$/],
+    ] as const) {
+      await trigger.click();
+      const link = page.getByTestId(id);
+      await expect(link).toBeVisible();
+      // An ancestor can clip a visible link while the scrim still receives the click.
+      const hittable = await link.evaluate((anchor) => {
+        const box = anchor.getBoundingClientRect();
+        return [0.1, 0.5, 0.9].every((fraction) =>
+          anchor.contains(document.elementFromPoint(box.x + box.width * fraction, box.y + box.height / 2)),
+        );
+      });
+      expect(hittable, id).toBe(true);
+      const [download] = await Promise.all([page.waitForEvent('download'), link.click()]);
+      expect(download.suggestedFilename()).toMatch(filename);
+      expect(await download.failure()).toBeNull();
+    }
+    expect(downloads).toHaveLength(2);
+  });
+
   test('a pilot gets a 403 AD-8 envelope from GET /api/v1/cash-report (AD-5)', async ({ page }) => {
     await loginExpectingDashboard(page, PILOT_EMAIL);
 
