@@ -18,9 +18,8 @@ import { useTranslations } from 'next-intl';
  * shown together (never a single "role" pick, per AC 2's literal
  * instruction).
  */
-import { useState } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useCallback, useEffect, useRef } from 'react';
+import { startTransition, useCallback, useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import type { Role } from '@/generated/prisma/client';
@@ -144,22 +143,7 @@ type PilotsConsoleProps = {
   labels: PilotsConsoleLabels;
 };
 
-/** Same debounce-before-navigating idiom as `fleet-console.tsx`/`people-manager.tsx`. */
-function useDebouncedCallback(callback: (value: string) => void, delayMs: number): (value: string) => void {
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(
-    () => () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    },
-    [],
-  );
-
-  return (value: string) => {
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => callback(value), delayMs);
-  };
-}
+type PilotFilters = { q: string; archivedOnly: boolean };
 
 type EditorTarget = { mode: 'new' } | { mode: 'edit'; pilot: PilotRow };
 type SuspendConfirm = { personId: string; userId: string; nextActive: boolean };
@@ -188,8 +172,10 @@ export function PilotsConsole({
   const router = useRouter();
   const tEmpty = useTranslations('EmptyState');
   const toast = useToast();
-  const [queryInput, setQueryInput] = useState(initialQuery);
-  const [archivedOnly, setArchivedOnly] = useState(initialArchivedOnly);
+  const [draftFilters, setDraftFilters] = useState<PilotFilters | null>(null);
+  const queryInput = draftFilters?.q ?? initialQuery;
+  const archivedOnly = draftFilters?.archivedOnly ?? initialArchivedOnly;
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
   const [topUpTarget, setTopUpTarget] = useState<PilotRow | null>(null);
   const [suspendConfirm, setSuspendConfirm] = useState<SuspendConfirm | null>(null);
@@ -223,26 +209,49 @@ export function PilotsConsole({
     else sheetPrimaryRef.current?.focus();
   }, [sheetStep]);
 
-  function navigate(next: { q: string; archivedOnly: boolean }): void {
+  const cancelSearch = useCallback(() => {
+    if (searchTimer.current !== null) clearTimeout(searchTimer.current);
+    searchTimer.current = null;
+  }, []);
+
+  const restoreUrlFilters = useCallback(() => {
+    cancelSearch();
+    setDraftFilters(null);
+  }, [cancelSearch]);
+
+  useEffect(() => {
+    window.addEventListener('popstate', restoreUrlFilters);
+    return () => {
+      window.removeEventListener('popstate', restoreUrlFilters);
+      cancelSearch();
+    };
+  }, [cancelSearch, restoreUrlFilters]);
+
+  function navigate(next: PilotFilters): void {
+    cancelSearch();
     const params = new URLSearchParams();
     if (next.q) params.set('q', next.q);
     if (next.archivedOnly) params.set('archivedOnly', 'true');
     const search = params.toString();
-    router.push(`/dashboard/pilots${search ? `?${search}` : ''}`);
+    // Release the draft with the new server rows. An edit made while this
+    // navigation is pending stays newer than the transition's state update.
+    startTransition(() => {
+      setDraftFilters(null);
+      router.push(`/dashboard/pilots${search ? `?${search}` : ''}`);
+    });
   }
 
-  const debouncedSearch = useDebouncedCallback((value: string) => {
-    navigate({ q: value, archivedOnly });
-  }, 400);
-
-  function handleQueryChange(value: string): void {
-    setQueryInput(value);
-    debouncedSearch(value);
+  function handleQueryChange(q: string): void {
+    cancelSearch();
+    const next = { q, archivedOnly };
+    setDraftFilters(next);
+    searchTimer.current = setTimeout(() => navigate(next), 400);
   }
 
   function handleArchivedOnlyChange(checked: boolean): void {
-    setArchivedOnly(checked);
-    navigate({ q: queryInput, archivedOnly: checked });
+    const next = { q: queryInput, archivedOnly: checked };
+    setDraftFilters(next);
+    navigate(next);
   }
 
   function pageHref(targetPage: number) {
@@ -527,7 +536,7 @@ export function PilotsConsole({
             <div className="mobile-empty-state">
               <p className="mobile-card-empty" data-testid="mobile-pilots-empty">{queryInput || archivedOnly ? tEmpty('filtered') : labels.empty}</p>
               {queryInput || archivedOnly ? (
-                <button type="button" className="btn" onClick={() => { setQueryInput(''); setArchivedOnly(false); navigate({ q: '', archivedOnly: false }); }} data-testid="mobile-pilots-clear-filters">{tEmpty('clearFilters')}</button>
+                <button type="button" className="btn" onClick={() => navigate({ q: '', archivedOnly: false })} data-testid="mobile-pilots-clear-filters">{tEmpty('clearFilters')}</button>
               ) : (
                 <button type="button" className="btn primary" onClick={() => setEditorTarget({ mode: 'new' })} data-testid="mobile-pilots-new">{labels.newPilot}</button>
               )}
@@ -578,6 +587,7 @@ export function PilotsConsole({
           <div className="card-body registry-pagination" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 16 }}>
             <Link
               href={pageHref(page - 1)}
+              onNavigate={restoreUrlFilters}
               locale={locale as AppLocale}
               aria-disabled={page <= 1}
               data-testid="pilots-page-prev"
@@ -590,6 +600,7 @@ export function PilotsConsole({
             </span>
             <Link
               href={pageHref(page + 1)}
+              onNavigate={restoreUrlFilters}
               locale={locale as AppLocale}
               aria-disabled={page >= totalPages}
               data-testid="pilots-page-next"

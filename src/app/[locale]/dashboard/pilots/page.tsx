@@ -98,7 +98,6 @@ export default async function PilotsPage({ params, searchParams }: PageProps) {
       </div>
 
       <PilotsConsole
-        key={JSON.stringify({ page, q: q ?? '', archivedOnly })}
         items={items}
         page={page}
         totalPages={totalPages}
