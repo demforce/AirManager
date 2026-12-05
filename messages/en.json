@@ -1138,6 +1138,7 @@
           "charged": "Normal charge",
           "noCharge": "Not charged"
         },
+        "chargeHint": "The flight is charged at the applicable rates.",
         "noChargeHint": "The flight is not charged: it shows at €0 in the account statement. The instructor's compensation still accrues.",
         "studentOnlyHint": "Student without a pilot license: flight type is always School.",
         "studentOnlyCorrectionHint": "This person currently has only a student profile. The flight is recorded as {type}: you can leave it unchanged or switch it to School.",

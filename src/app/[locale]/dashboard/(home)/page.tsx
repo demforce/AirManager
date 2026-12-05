@@ -742,6 +742,7 @@ function buildFlightEditorLabels(
       soloModes: { dual: t('editor.fields.soloModes.dual'), solo: t('editor.fields.soloModes.solo') },
       noCharge: t('editor.fields.noCharge'),
       noChargeModes: { charged: t('editor.fields.noChargeModes.charged'), noCharge: t('editor.fields.noChargeModes.noCharge') },
+      chargeHint: t('editor.fields.chargeHint'),
       noChargeHint: t('editor.fields.noChargeHint'),
       studentOnlyHint: t('editor.fields.studentOnlyHint'),
       // `t.raw`: the {type} placeholder is filled CLIENT-side by the editor —

@@ -1138,6 +1138,7 @@
           "charged": "Addebito normale",
           "noCharge": "Senza addebito"
         },
+        "chargeHint": "Il costo del volo viene addebitato in base alle tariffe applicabili.",
         "noChargeHint": "Il volo non viene addebitato: in estratto conto compare a 0 €. Il compenso dell'istruttore matura comunque.",
         "studentOnlyHint": "Allievo senza brevetto: il tipo di volo è sempre Scuola.",
         "studentOnlyCorrectionHint": "Questa persona ha oggi solo il profilo allievo. Il volo è registrato come {type}: puoi lasciarlo invariato o passarlo a Scuola.",

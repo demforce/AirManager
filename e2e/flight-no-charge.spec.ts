@@ -90,6 +90,38 @@ async function readAccount(page: Page, personId: string): Promise<{ balanceCents
 }
 
 test.describe('Flight «senza addebito» (Story 19.6, P1 — R-19-d)', () => {
+  for (const copy of [
+    {
+      locale: 'it', label: 'Senza addebito', chargedState: 'Addebito normale', freeState: 'Senza addebito',
+      chargedHint: 'Il costo del volo viene addebitato in base alle tariffe applicabili.',
+      freeHint: "Il volo non viene addebitato: in estratto conto compare a 0 €. Il compenso dell'istruttore matura comunque.",
+    },
+    {
+      locale: 'en', label: 'No charge', chargedState: 'Normal charge', freeState: 'Not charged',
+      chargedHint: 'The flight is charged at the applicable rates.',
+      freeHint: "The flight is not charged: it shows at €0 in the account statement. The instructor's compensation still accrues.",
+    },
+  ]) {
+    test(`the visible and accessible charge explanation follows the switch (${copy.locale})`, async ({ page }) => {
+      await page.setViewportSize(PHONE);
+      await loginExpectingDashboard(page);
+      for (const [route, button] of [['/dashboard/logbook', 'logbook-new-button'], ['/dashboard', 'dispatch-flight-button']]) {
+        await page.goto(`/${copy.locale}${route}`);
+        await page.getByTestId(button).click();
+        const form = page.getByTestId('flight-form');
+        const toggle = form.getByRole('switch', { name: copy.label, exact: true });
+        for (const [index, free] of [false, true, false].entries()) {
+          if (index > 0) await toggle.press('Space');
+          const hint = free ? copy.freeHint : copy.chargedHint;
+          await expect(toggle).toHaveAttribute('aria-checked', String(free));
+          await expect(toggle).toHaveText(free ? copy.freeState : copy.chargedState);
+          await expect(form.getByText(hint, { exact: true })).toBeVisible();
+          await expect(toggle).toHaveAccessibleDescription(hint);
+        }
+      }
+    });
+  }
+
   test('without an aircraft rate the flag changes nothing (422 NO_AIRCRAFT_RATE both ways); with one, rates are frozen and amounts, total and charge are 0 (AC 19, Q-19.6-a = B)', async ({
     page,
   }) => {
