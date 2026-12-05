@@ -1202,6 +1202,63 @@ describe('updateBooking (Story 7.3, AC 1/2)', () => {
     expect(bookingFindUniqueMock).not.toHaveBeenCalled();
   });
 
+  describe('holder eligibility on a move to a different future slot', () => {
+    const move = { endsAt: '2099-06-01T11:30:00.000Z' };
+    const inactivePilot = { ...ACTIVE_PILOT_PERSON, pilotProfile: { deactivatedAt: new Date(PAST_STARTS_AT) } };
+    const archivedPilot = { ...ACTIVE_PILOT_PERSON, archivedAt: new Date(PAST_STARTS_AT) };
+
+    it.each([
+      { actor: adminActor(), holder: archivedPilot, code: 'CONFLICT' },
+      { actor: adminActor(), holder: inactivePilot, code: 'PERSON_NOT_BOOKABLE' },
+      { actor: pilotActor(), holder: inactivePilot, code: 'FORBIDDEN' },
+    ])('refuses a move for an ineligible holder ($code) and leaves the row alone', async ({ actor, holder, code }) => {
+      bookingFindUnique.mockResolvedValue(EXISTING_OWN_BOOKING);
+      personFindUniqueOrThrow.mockResolvedValue(holder);
+
+      await expect(updateBooking(actor, 'booking_1', move)).rejects.toMatchObject({ code });
+      expect(bookingUpdateManyMock).not.toHaveBeenCalled();
+    });
+
+    it('also rejects an aircraft-only change when the holder has been archived', async () => {
+      bookingFindUnique.mockResolvedValue(EXISTING_OWN_BOOKING);
+      queryRaw.mockResolvedValue([...LOCKED_OPERATIONAL_AIRCRAFT, { ...LOCKED_OPERATIONAL_AIRCRAFT[0], id: 'aircraft_2' }]);
+      personFindUniqueOrThrow.mockResolvedValue(archivedPilot);
+
+      await expect(updateBooking(adminActor(), 'booking_1', { aircraftId: 'aircraft_2' })).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(bookingUpdateManyMock).not.toHaveBeenCalled();
+    });
+
+    it('requires an active student when their assigned instructor moves the school booking', async () => {
+      bookingFindUnique.mockResolvedValue({
+        ...EXISTING_OWN_BOOKING, personId: 'person_student', person: ACTIVE_STUDENT_PERSON,
+        instructorProfileId: 'instr_profile_1', instructorProfile: INSTRUCTOR_HOLDER,
+      });
+      instructorProfileFindUnique.mockResolvedValue(instructorProfileRow());
+      personFindUniqueOrThrow.mockResolvedValue({ ...ACTIVE_STUDENT_PERSON, studentProfile: null, pilotProfile: { deactivatedAt: null } });
+
+      await expect(updateBooking(instructorActor(), 'booking_1', move)).rejects.toMatchObject({ code: 'PERSON_NOT_BOOKABLE' });
+      expect(bookingUpdateManyMock).not.toHaveBeenCalled();
+    });
+
+    it('permits notes even when the form repeats the same slot for an archived holder', async () => {
+      bookingFindUnique.mockResolvedValue({ ...EXISTING_OWN_BOOKING, person: archivedPilot });
+      personFindUniqueOrThrow.mockResolvedValue(archivedPilot);
+
+      await expect(updateBooking(adminActor(), 'booking_1', {
+        aircraftId: 'aircraft_1', startsAt: FUTURE_STARTS_AT, endsAt: FUTURE_ENDS_AT, notes: 'Nota',
+      })).resolves.toHaveProperty('id', 'booking_1');
+    });
+
+    it('preserves staff corrections to a past slot after the holder has been archived', async () => {
+      bookingFindUnique.mockResolvedValue({ ...EXISTING_OWN_BOOKING, person: archivedPilot });
+      personFindUniqueOrThrow.mockResolvedValue(archivedPilot);
+
+      await expect(updateBooking(adminActor(), 'booking_1', {
+        startsAt: PAST_STARTS_AT, endsAt: PAST_ENDS_AT,
+      })).resolves.toHaveProperty('id', 'booking_1');
+    });
+  });
+
   it('an unknown booking id answers 404', async () => {
     bookingFindUnique.mockResolvedValue(null);
 

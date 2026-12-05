@@ -318,7 +318,7 @@ function isActiveInstructor(person: TargetPerson): boolean {
   return person.instructorProfile !== null && person.instructorProfile.deactivatedAt === null;
 }
 
-/** The `select` the three write paths load the booking's person with (story 16.3, AD-4; story 19.10 adds the name and the account the requirements read): `createBooking` for every actor, `transitionBooking` on approval, `updateBooking` nested in its booking — one shape, three loads. */
+/** The `select` the three write paths load the booking's person with (story 16.3, AD-4; story 19.10 adds the name and the account the requirements read): `createBooking` for every actor, `transitionBooking` on approval, `updateBooking` nested in its booking — the same shape is read again under the Person lock when moving to a different future slot. */
 const BOOKABLE_PERSON_SELECT = {
   id: true,
   firstName: true,
@@ -331,8 +331,7 @@ const BOOKABLE_PERSON_SELECT = {
 } as const;
 
 /**
- * The archived-person 409, shared by `createBooking` (every actor's path) and
- * the approval re-check (story 16.3, ops F4). Deliberately NOT folded into
+ * The archived-person 409 shared by creation, future moves and approval. Deliberately NOT folded into
  * {@link assertPersonHasActiveFlyingProfile}: on `createBooking` this 409
  * precedes all THREE profile gates (staff 422, own-self 403, cross-person
  * 422), so bundling the two would turn the own-self answer into a 403.
@@ -347,6 +346,20 @@ function assertPersonNotArchived(person: TargetPerson): void {
 function assertPersonHasActiveFlyingProfile(person: TargetPerson): void {
   if (!isActivePilot(person) && !isActiveStudent(person) && !isActiveInstructor(person)) {
     throw new ValidationError('Person must have an active pilot, student or instructor profile to be booked.', undefined, 'PERSON_NOT_BOOKABLE');
+  }
+}
+
+/** A new slot requires the same holder eligibility on creation and rescheduling. */
+function assertBookableHolder(person: TargetPerson, canManageAny: boolean, isSelf: boolean): void {
+  assertPersonNotArchived(person);
+  if (canManageAny) {
+    assertPersonHasActiveFlyingProfile(person);
+  } else if (isSelf) {
+    if (!isActivePilot(person) && !isActiveInstructor(person)) {
+      throw new ForbiddenError('Only a licensed pilot or an active instructor may book an aircraft for themselves.');
+    }
+  } else if (!isActiveStudent(person)) {
+    throw new ValidationError('This person has no active student profile to be booked for.', undefined, 'PERSON_NOT_BOOKABLE');
   }
 }
 
@@ -856,29 +869,10 @@ export async function createBooking(actor: Actor, input: CreateBookingInput): Pr
   if (!person) {
     throw new NotFoundError('Person not found.');
   }
-  assertPersonNotArchived(person);
-
-  if (canManageAny) {
-    // ADMIN-only (`bookings.manage.any`): any active pilot, student or instructor is bookable.
-    assertPersonHasActiveFlyingProfile(person);
-
-    if (input.instructorProfileId) {
-      instructor = await assertActiveInstructorProfile(prisma, input.instructorProfileId);
-      assertInstructorIsNotThePerson(instructor, input.personId);
-    }
-  } else if (isSelf) {
-    // Own-self path (Contesto): a 403, not the staff/cross-path's 422 —
-    // a role without an active flying profile does not get to book at all.
-    if (!isActivePilot(person) && !isActiveInstructor(person)) {
-      throw new ForbiddenError('Only a licensed pilot or an active instructor may book an aircraft for themselves.');
-    }
-  } else {
-    // Cross-person own-path (instructor booking for an allievo): the target
-    // must have an active student profile — the actor's own eligibility and
-    // `instructorProfileId` match were already settled above.
-    if (!isActiveStudent(person)) {
-      throw new ValidationError('This person has no active student profile to be booked for.', undefined, 'PERSON_NOT_BOOKABLE');
-    }
+  assertBookableHolder(person, canManageAny, isSelf);
+  if (canManageAny && input.instructorProfileId) {
+    instructor = await assertActiveInstructorProfile(prisma, input.instructorProfileId);
+    assertInstructorIsNotThePerson(instructor, input.personId);
   }
 
   const startsAt = new Date(input.startsAt);
@@ -1359,6 +1353,15 @@ export async function updateBooking(actor: Actor, bookingId: string, input: Upda
     // not colliding with itself). The person and instructor are the booking's
     // own — immutable on a PATCH.
     const personInstructorProfileId = await lockBookingPeople(tx, existing.personId, instructor?.personId ?? null);
+    const slotChanged =
+      nextAircraftId !== current.aircraftId ||
+      nextStartsAt.getTime() !== current.startsAt.getTime() ||
+      nextEndsAt.getTime() !== current.endsAt.getTime();
+    if (slotChanged && nextStartsAt.getTime() > Date.now()) {
+      // Re-read after the Person lock: archiving may have completed since the form was opened.
+      const holder = await tx.person.findUniqueOrThrow({ where: { id: current.personId }, select: BOOKABLE_PERSON_SELECT });
+      assertBookableHolder(holder, canManageAny, current.personId === actor.personId);
+    }
     const conflict = await findBookingConflict(tx, {
       aircraftId: nextAircraftId,
       personId: existing.personId,
