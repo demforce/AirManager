@@ -236,6 +236,7 @@ const NO_PROFILE_PERSON = {
 };
 
 const ACTIVE_INSTRUCTOR_ACTOR_PERSON = {
+  archivedAt: null,
   firstName: 'Ivo',
   lastName: 'Istruttore',
   instructorProfile: { id: 'instr_profile_1', deactivatedAt: null },
@@ -243,7 +244,7 @@ const ACTIVE_INSTRUCTOR_ACTOR_PERSON = {
 
 /** `assertActiveInstructorProfile`'s row (story 19.10: the holder and its name come with it). */
 function instructorProfileRow(id = 'instr_profile_1', overrides: Record<string, unknown> = {}): Fixture {
-  return { id, deactivatedAt: null, personId: 'person_instructor', person: { firstName: 'Ivo', lastName: 'Istruttore' }, ...overrides };
+  return { id, deactivatedAt: null, personId: 'person_instructor', person: { firstName: 'Ivo', lastName: 'Istruttore', archivedAt: null }, ...overrides };
 }
 
 /** Story AOG-1a: `outOfServiceUntil` joined the three `SELECT ... FOR UPDATE`s, so every locked-aircraft row literal in this file carries it (the service reads it to build the 422's `details`). */
@@ -2217,6 +2218,32 @@ describe('Story 16.3 — the approval re-checks WHO is approved, with createBook
     expect(shapeOf(onApprove)).toEqual([ConflictError, 'CONFLICT', 'This instructor profile is deactivated.']);
     expect(shapeOf(onApprove)).toEqual(shapeOf(onCreate));
     expect(bookingUpdateManyMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects an archived lesson instructor on staff creation and pending approval even with an active instructor profile', async () => {
+    instructorProfileFindUnique.mockResolvedValue(instructorProfileRow('instr_profile_1', {
+      person: { firstName: 'Ivo', lastName: 'Istruttore', archivedAt: new Date('2026-01-01') },
+    }));
+
+    const { onCreate, onApprove } = await createVsApprove(ACTIVE_STUDENT_PERSON, 'instr_profile_1');
+
+    expect(onCreate).toBeInstanceOf(ConflictError);
+    expect(shapeOf(onApprove)).toEqual(shapeOf(onCreate));
+    expect(bookingCreateMock).not.toHaveBeenCalled();
+    expect(bookingUpdateManyMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects an archived lesson instructor requesting a booking for a student before the student lookup', async () => {
+    personFindUnique.mockImplementation(async (args) => args.where.id === 'person_instructor'
+      ? { ...ACTIVE_INSTRUCTOR_ACTOR_PERSON, archivedAt: new Date('2026-01-01') }
+      : ACTIVE_STUDENT_PERSON);
+
+    await expect(createBooking(instructorActor('person_instructor'), baseInput({
+      personId: 'person_student', instructorProfileId: 'instr_profile_1',
+    }))).rejects.toBeInstanceOf(ForbiddenError);
+
+    expect(personFindUniqueMock).toHaveBeenCalledTimes(1);
+    expect(bookingCreateMock).not.toHaveBeenCalled();
   });
 
   it("re-loads the booking's OWN person (the one read under the Booking lock) with the same select createBooking uses", async () => {

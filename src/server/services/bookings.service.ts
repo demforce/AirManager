@@ -357,10 +357,13 @@ type BookingInstructor = { profileId: string; personId: string; name: string };
 async function assertActiveInstructorProfile(client: Prisma.TransactionClient, instructorProfileId: string): Promise<BookingInstructor> {
   const instructorProfile = await client.instructorProfile.findUnique({
     where: { id: instructorProfileId },
-    select: { id: true, deactivatedAt: true, personId: true, person: { select: { firstName: true, lastName: true } } },
+    select: { id: true, deactivatedAt: true, personId: true, person: { select: { firstName: true, lastName: true, archivedAt: true } } },
   });
   if (!instructorProfile) {
     throw new NotFoundError('Instructor profile not found.');
+  }
+  if (instructorProfile.person.archivedAt !== null) {
+    throw new ConflictError('This instructor is archived.');
   }
   if (instructorProfile.deactivatedAt !== null) {
     throw new ConflictError('This instructor profile is deactivated.');
@@ -807,10 +810,10 @@ export async function createBooking(actor: Actor, input: CreateBookingInput): Pr
     } else {
       const actorPerson = await prisma.person.findUnique({
         where: { id: actor.personId },
-        select: { firstName: true, lastName: true, instructorProfile: { select: { id: true, deactivatedAt: true } } },
+        select: { firstName: true, lastName: true, archivedAt: true, instructorProfile: { select: { id: true, deactivatedAt: true } } },
       });
       const actorInstructorProfile = actorPerson?.instructorProfile ?? null;
-      if (!actorPerson || !actorInstructorProfile || actorInstructorProfile.deactivatedAt !== null) {
+      if (!actorPerson || actorPerson.archivedAt !== null || !actorInstructorProfile || actorInstructorProfile.deactivatedAt !== null) {
         throw new ForbiddenError('Only an active instructor may book an aircraft on behalf of another person.');
       }
       if (input.instructorProfileId !== actorInstructorProfile.id) {
@@ -1528,7 +1531,7 @@ function isSameSlot(read: MovableBooking, locked: LockedBookingRow): boolean {
  * `PENDING -> APPROVED` re-runs `createBooking`'s own checks against the
  * CURRENT booking, in `createBooking`'s own order and with its own codes —
  * the booking's person (409 archived, 422 `PERSON_NOT_BOOKABLE` without an
- * active flying profile) and instructor (409 deactivated, 422
+ * active flying profile) and instructor (409 archived/deactivated, 422
  * `INSTRUCTOR_SAME_AS_PILOT`), story 16.3 / ops F4 and story 19.10 (D-8); the
  * scheduling-window check (story 12.11, AC 4, `assertWithinSchedulingWindow`);
  * the `Aircraft` row locked
