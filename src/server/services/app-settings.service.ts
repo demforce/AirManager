@@ -273,7 +273,12 @@ export async function writeSmtpSettingsCore(tx: Prisma.TransactionClient, input:
     entries.push([SMTP_PASS_KEY, encryptSecret(input.pass)]);
   }
 
+  // The revision trigger stores its "probe immediately" clock in a UTC timestamp without time zone.
+  // Keep its distinct-value check and locks, and restore the caller's zone before other settings are saved.
+  const [{ zone }] = await tx.$queryRaw<{ zone: string }[]>`SELECT current_setting('TimeZone') AS zone`;
+  if (zone !== 'UTC') await tx.$executeRaw`SET LOCAL TIME ZONE 'UTC'`;
   await upsertSettings(tx, entries);
+  if (zone !== 'UTC') await tx.$queryRaw`SELECT set_config('TimeZone', ${zone}, true)`;
 }
 
 /**

@@ -11,6 +11,7 @@ vi.mock('@/lib/env', () => ({ env: { AUTH_SECRET: 'test-auth-secret-not-real-012
 
 vi.mock('@/server/db/prisma', () => ({
   prisma: {
+    $queryRaw: vi.fn(async () => [{ zone: 'UTC' }]),
     appSetting: {
       findMany: vi.fn(),
       findUnique: vi.fn(),

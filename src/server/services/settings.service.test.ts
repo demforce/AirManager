@@ -85,7 +85,8 @@ beforeEach(() => {
   db.$transaction.mockImplementation(async (callback: (client: unknown) => unknown) => callback(tx));
   tx.appSetting.upsert.mockResolvedValue({});
   // The row locks (`lockRows`, `updateExpiryTypeCore`) read no row by default.
-  tx.$queryRaw.mockResolvedValue([]);
+  tx.$queryRaw.mockImplementation(async (query: TemplateStringsArray) =>
+    query[0].includes("current_setting('TimeZone')") ? [{ zone: 'UTC' }] : []);
   stubSnapshotReads();
 });
 
@@ -217,9 +218,8 @@ describe('saveSettings — one transaction, every write on tx (AC 4, AD-2)', () 
     expect(db.$transaction).toHaveBeenCalledTimes(1);
     for (const fn of writeMocks(db)) expect(fn).not.toHaveBeenCalled();
     expect(db.$queryRaw).not.toHaveBeenCalled();
-    // ...and the row locks were taken on tx too: one per list (review 19.8
-    // F2) plus the expiry-type update's own.
-    expect(tx.$queryRaw).toHaveBeenCalledTimes(3);
+    // One row lock per list (review 19.8 F2), plus the expiry-type update's own.
+    expect(tx.$queryRaw.mock.calls.filter(call => rawCall(call).sql.includes('FOR UPDATE'))).toHaveLength(3);
   });
 
   it('order: scalar blocks, then per list delete → update → create, expiry types before cash categories', async () => {

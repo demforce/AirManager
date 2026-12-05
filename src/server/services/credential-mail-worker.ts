@@ -255,11 +255,16 @@ async function cancelReservation(tx: Tx, attempt: MailAttempt, now: Date) {
     });
   }
 }
+/** Prisma stores CredentialMail deadlines as UTC timestamps without time zone. */
+export function clearExpiredMailCandidates(db: Tx) {
+  return db.$executeRaw`UPDATE "CredentialMail" SET "candidateBox" = NULL
+    WHERE "candidateBox" IS NOT NULL AND "expiresAt" <= (clock_timestamp() AT TIME ZONE 'UTC')`;
+}
+
 export async function reserveMail(manual: boolean, intervalMs: number) {
   // Standalone sweep before taking the channel or account locks: its intent row
   // locks are released even when recovering a worker with an abandoned handoff.
-  await prisma.$executeRaw`UPDATE "CredentialMail" SET "candidateBox" = NULL
-    WHERE "candidateBox" IS NOT NULL AND "expiresAt" <= clock_timestamp()`;
+  await clearExpiredMailCandidates(prisma);
   return prisma.$transaction(async tx => {
     await lockChannel(tx);
     const now = await databaseNow(tx);

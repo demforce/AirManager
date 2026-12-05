@@ -10,10 +10,10 @@ export const INVITE_TTL_MS = 7 * 86_400_000;
 export const PASSWORD_RESET_TTL_MS = 2 * 3_600_000;
 type Tx = Prisma.TransactionClient;
 export async function databaseNow(tx: Tx): Promise<Date> {
-  const [row] = await tx.$queryRaw<{
-    now: Date;
-  }[]>`SELECT clock_timestamp() AS now`;
-  return row.now;
+  // Read an absolute instant. A raw timestamptz depends on the adapter's handling of the session offset.
+  const [row] = await tx.$queryRaw<{ epochMs: number }[]>`
+    SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::double precision AS "epochMs"`;
+  return new Date(row.epochMs);
 }
 export async function lockMailAccount(tx: Tx, id: string) {
   await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${id} FOR UPDATE`;

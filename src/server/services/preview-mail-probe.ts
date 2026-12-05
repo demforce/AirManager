@@ -4,6 +4,7 @@ import type { EmailContent } from '@/server/adapters/mail/mail-layout';
 import { buildSmtpTestEmail } from '@/server/adapters/mail/templates';
 import { authorize, type Actor } from '@/server/auth/rbac';
 import { prisma } from '@/server/db/prisma';
+import { databaseNow } from './credential-mail.service';
 import { ForbiddenError, ValidationError } from './errors';
 
 const ENDPOINT = 'preview-mail-probe';
@@ -73,7 +74,7 @@ async function reserve(userId: string, key: string): Promise<Reservation> {
       return { outcome: stored === 'ACCEPTED' || stored === 'REJECTED' ? stored : 'UNCERTAIN' };
     }
     // Use the database wall clock AFTER acquiring the lock (now() is fixed at transaction start).
-    const [{ now }] = await tx.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
+    const now = await databaseNow(tx);
     const recent = await tx.idempotencyRecord.findFirst({
       where: { endpoint: ENDPOINT, createdAt: { gt: new Date(+now - WINDOW_MS) } },
       select: { id: true },

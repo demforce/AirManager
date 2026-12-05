@@ -8,7 +8,7 @@ afterAll(() => vi.unstubAllEnvs());
 
 vi.mock('@/server/db/prisma', () => ({
   prisma: {
-    $queryRaw: vi.fn(async () => [{ now: new Date() }]),
+    $queryRaw: vi.fn(async () => [{ epochMs: Date.now() }]),
     credentialMail: { findFirst: vi.fn(), count: vi.fn(async () => 0), updateMany: vi.fn(), create: vi.fn(async () => ({ id: 'resend' })) },
     authToken: { updateMany: vi.fn() },
     user: {

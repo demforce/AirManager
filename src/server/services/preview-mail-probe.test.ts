@@ -55,7 +55,7 @@ describe('manual closed Preview email at the Settings boundary', () => {
     f.actor.mockResolvedValue({ userId: 'fixture-admin', roles: ['ADMIN'], personId: null });
     f.legacy.mockResolvedValue({ sent: true, outcome: 'LEGACY' });
     f.health.mockResolvedValue({ waiting: 0 });
-    f.query.mockResolvedValueOnce([{ id: 1 }]).mockResolvedValue([{ now: new Date('2026-01-01T10:00:00Z') }]);
+    f.query.mockResolvedValueOnce([{ id: 1 }]).mockResolvedValue([{ epochMs: Date.parse('2026-01-01T10:00:00Z') }]);
     f.findUnique.mockResolvedValue(null);
     f.findFirst.mockResolvedValue(null);
     f.create.mockImplementation(async ({ data }) => ({ id: data.id }));
@@ -250,6 +250,17 @@ describe('manual closed Preview email at the Settings boundary', () => {
     });
     expect(f.create).not.toHaveBeenCalled();
     expect(f.provider).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [899_999, 429], [900_000, 200],
+  ])('applies the 15-minute window to a stored click %i ms ago', async (ageMs, status) => {
+    const now = Date.parse('2026-03-29T01:05:00Z'); // The preceding 15 minutes cross the Rome DST jump.
+    f.query.mockResolvedValue([{ epochMs: now }]);
+    f.findFirst.mockImplementation(async ({ where }) => now - ageMs > where.createdAt.gt.getTime() ? { id: 'previous' } : null);
+    expect((await POST(request())).status).toBe(status);
+    expect(f.provider).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+    if (status === 200) expect(f.create.mock.calls[0][0].data.createdAt).toEqual(new Date(now));
   });
 
   it('does not dispatch if the serialization row is unavailable', async () => {

@@ -69,6 +69,16 @@ async function queueAlertRecipients(tx: Prisma.TransactionClient) {
   }
 }
 
+async function workerOverdue(tx: Prisma.TransactionClient, heartbeatAt: Date | null, cutoff: Date) {
+  if (heartbeatAt) return heartbeatAt <= cutoff;
+  // The migration's CURRENT_TIMESTAMP default stored the installation's local wall time.
+  // Interpret it in that zone before comparing instants; later worker heartbeats are already UTC.
+  const [row] = await tx.$queryRaw<{ overdue: boolean }[]>`
+    SELECT ("monitorStartedAt" AT TIME ZONE current_setting('TimeZone')) <= ${cutoff.toISOString()}::timestamptz AS overdue
+    FROM "MailChannel" WHERE id = 1`;
+  return row.overdue;
+}
+
 /** Supervise independently of Next.js and the SMTP worker. No socket is opened by this service. */
 export async function scanAccessSecurity() {
   await prisma.$transaction(async tx => {
@@ -84,7 +94,7 @@ export async function scanAccessSecurity() {
       ...(!emailTrialEnabled() && { purpose: { in: ['INVITE' as const, 'PASSWORD_RESET' as const] }, user: { emailVerification: null } }),
       nextAt: { lte: late }, expiresAt: { gt: now } }, select: { id: true } });
     const lateAlert = await tx.securityDelivery.findFirst({ where: { state: 'QUEUED', nextAt: { lte: late } }, select: { id: true } });
-    await updateIncident(tx, 'MAIL_WORKER', (channel.heartbeatAt ?? channel.monitorStartedAt) <= late || !!lateMail || !!lateAlert, now);
+    await updateIncident(tx, 'MAIL_WORKER', !!lateMail || !!lateAlert || await workerOverdue(tx, channel.heartbeatAt, late), now);
     await queueAlertRecipients(tx);
     await tx.loginVolume.deleteMany({ where: { minute: { lt: new Date(+now - DAY) } } });
     // Unreported outages and retryable work outlive normal log retention.

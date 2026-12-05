@@ -6,14 +6,16 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
 import { prisma } from '../src/server/db/prisma';
 import { consumeTrialLink, requestEmailLogin } from '../src/server/services/email-trial.service';
-import { beginHandoff, completeHandoff, processMailAttempt, reserveMail, runMailCycle } from '../src/server/services/credential-mail-worker';
+import { beginHandoff, clearExpiredMailCandidates, completeHandoff, processMailAttempt, reserveMail, runMailCycle } from '../src/server/services/credential-mail-worker';
 import { setPasswordWithToken } from '../src/server/services/auth-tokens.service';
-import { resendInvite } from '../src/server/services/credential-mail.service';
+import { databaseNow, resendInvite } from '../src/server/services/credential-mail.service';
 import { createUser } from '../src/server/services/users.service';
 import { inspectAccessSecurity, setLoginPause, scanAccessSecurity } from '../src/server/services/access-security';
 import { deliverSecurityAlerts, processSecurityAlert } from '../src/server/services/security-alert-delivery';
 import { setSmtpSettings, writeSmtpSettingsCore } from '../src/server/services/app-settings.service';
 import { startSyntheticSmtp } from './synthetic-smtp';
+import { saveSettings } from '../src/server/services/settings.service';
+import type { Prisma } from '../src/generated/prisma/client';
 
 const operator = { userId: 'test-operator', personId: null, roles: ['ADMIN'] as ['ADMIN'] };
 const mailbox = () => randomUUID() + '@fixture.invalid';
@@ -46,7 +48,8 @@ beforeEach(async () => {
   await prisma.authToken.deleteMany({ where: { user: { email: { endsWith: '@fixture.invalid' } } } });
   await prisma.user.deleteMany({ where: { email: { endsWith: '@fixture.invalid' } } });
   await prisma.mailChannel.update({ where: { id: 1 }, data: { mode: 'ACTIVE', failures: 0, probeId: null,
-    probeAfter: null, loginLinksPaused: false, loginPauseThrough: 0, heartbeatAt: new Date(), monitorStartedAt: new Date() } });
+    probeAfter: null, loginLinksPaused: false, loginPauseThrough: 0, heartbeatAt: new Date() } });
+  await prisma.$executeRaw`UPDATE "MailChannel" SET "monitorStartedAt" = DEFAULT WHERE id = 1`;
 });
 after(() => prisma.$disconnect());
 
@@ -94,11 +97,93 @@ test('a pause and resume during the SMTP greeting stops this login at the final 
   } finally { await relay.close(); }
 });
 
+// Independent oracle: UTC text from PostgreSQL avoids the adapter's timestamp parser.
+async function readUtcMs(tx: Prisma.TransactionClient) {
+  const [row] = await tx.$queryRaw<{ utc: string }[]>`
+    SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS utc`;
+  return Date.parse(row.utc);
+}
+
+for (const zone of ['UTC', 'Europe/Rome']) {
+  test(`database wall clock agrees with PostgreSQL UTC in ${zone}`, async () => {
+    await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT set_config('TimeZone', ${zone}, true)`;
+      const before = await readUtcMs(tx);
+      const sampled = (await databaseNow(tx)).getTime();
+      const after = await readUtcMs(tx);
+      assert.ok(before <= sampled && sampled <= after,
+        `Database clock outside UTC bounds: sample minus lower bound = ${sampled - before} ms`);
+    });
+  });
+
+  test(`candidate sweep clears only elapsed UTC deadlines in ${zone}`, async () => {
+    const user = await account();
+    await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT set_config('TimeZone', ${zone}, true)`;
+      const now = await readUtcMs(tx);
+      // Terminal intents without tokens or addresses exercise retention alone.
+      await tx.credentialMail.createMany({ data: [-600_000, 600_000].map(offset => ({
+        userId: user.id, purpose: 'CHANGE_EMAIL_NEW' as const, state: 'ACCEPTED',
+        candidateBox: 'opaque-test-marker', expiresAt: new Date(now + offset),
+      })) });
+      await clearExpiredMailCandidates(tx);
+      const remaining = await tx.credentialMail.findMany({
+        where: { userId: user.id, candidateBox: { not: null } }, select: { expiresAt: true },
+      });
+      assert.deepEqual(remaining, [{ expiresAt: new Date(now + 600_000) }]);
+    });
+  });
+}
+
+test('an unchanged SMTP save preserves the paused channel backoff and the surrounding transaction timezone', async () => {
+  const settings = { host: '127.0.0.1', port: 1025, user: '', from: 'sender@fixture.invalid', security: 'NONE' as const };
+  await setSmtpSettings(operator, settings);
+  const nextProbe = new Date(Date.now() + 60_000);
+  const paused = await prisma.mailChannel.update({ where: { id: 1 }, data: {
+    mode: 'PAUSED', probeAfter: nextProbe, reason: 'TEMPORARY', failures: 3,
+  } });
+  await saveSettings(operator, { smtp: settings });
+  await pending(await account());
+  assert.equal(await reserveMail(false, 1000), null);
+  const afterSave = await prisma.mailChannel.findUniqueOrThrow({ where: { id: 1 } });
+  assert.equal(afterSave.config, paused.config);
+  assert.deepEqual(afterSave.probeAfter, nextProbe);
+
+  await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT set_config('TimeZone', 'Europe/Rome', true)`;
+    await writeSmtpSettingsCore(tx, { ...settings, from: 'updated@fixture.invalid' });
+    const [row] = await tx.$queryRaw<{ zone: string }[]>`SELECT current_setting('TimeZone') AS zone`;
+    assert.equal(row.zone, 'Europe/Rome');
+  });
+  const probes = (await Promise.all([reserveMail(false, 1000), reserveMail(false, 1000)])).filter(p => p !== null);
+  assert.equal(probes.length, 1, 'A changed configuration releases one probe immediately');
+  assert.equal(probes[0].origin, 'AUTO');
+  assert.ok(await beginHandoff(probes[0]));
+  await completeHandoff(probes[0].id, { outcome: 'TEMPORARY', channel: true, phase: 'CONNECT' });
+  const failed = await prisma.mailChannel.findUniqueOrThrow({ where: { id: 1 } });
+  assert.ok(failed.mode === 'PAUSED' && failed.probeAfter && failed.probeAfter > await databaseNow(prisma));
+  await setSmtpSettings(operator, { ...settings, from: 'updated@fixture.invalid' });
+  await pending(await account());
+  assert.equal(await reserveMail(false, 1000), null);
+  assert.deepEqual((await prisma.mailChannel.findUniqueOrThrow({ where: { id: 1 } })).probeAfter, failed.probeAfter);
+});
+
+test('worker bootstrap grace uses four elapsed minutes with no heartbeat or queued mail', async () => {
+  // Reproduce the actual column default from the migration: a local timestamp with no offset.
+  await prisma.$executeRaw`UPDATE "MailChannel" SET "heartbeatAt" = NULL, "monitorStartedAt" = DEFAULT WHERE id = 1`;
+  await scanAccessSecurity();
+  assert.equal(await prisma.securityIncident.count({ where: { kind: 'MAIL_WORKER' } }), 0);
+  await prisma.$executeRaw`UPDATE "MailChannel" SET "monitorStartedAt" = clock_timestamp() - interval '5 minutes' WHERE id = 1`;
+  await scanAccessSecurity();
+  assert.equal(await prisma.securityIncident.count({ where: { kind: 'MAIL_WORKER' } }), 1);
+});
+
 test('monitor records and groups suppressed login demand and a never-started worker without a recipient or worker', async () => {
   const email = mailbox();
   for (let i = 0; i < 40; i++) await requestEmailLogin(email, 'direct');
   assert.equal(await prisma.emailTrialRequest.count({}), 5);
-  await prisma.mailChannel.update({ where: { id: 1 }, data: { heartbeatAt: null, monitorStartedAt: new Date(Date.now() - 300000) } });
+  await prisma.$executeRaw`UPDATE "MailChannel" SET "heartbeatAt" = NULL,
+    "monitorStartedAt" = clock_timestamp() - interval '5 minutes' WHERE id = 1`;
   await Promise.all([scanAccessSecurity(), scanAccessSecurity()]);
   assert.equal(await prisma.securityIncident.count({}), 2);
   assert.equal((await inspectAccessSecurity(operator)).withoutRecipients, 2);
