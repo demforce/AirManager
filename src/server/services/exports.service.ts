@@ -8,7 +8,7 @@ import { formatCents, formatSignedCents } from '@/lib/money';
 import { APP_TIMEZONE, formatDateOnly, formatDateTime, formatMinutes, formatTimeOfDay } from '@/lib/time';
 import type { AccountStatementPdfQuery, ListAccountMovementsQuery } from '@/lib/schemas/accounts';
 import type { ListAircraftQuery } from '@/lib/schemas/aircraft';
-import { BILLING_PAGE_SIZE, type VisibleTransactionsQuery } from '@/lib/schemas/billing-live';
+import { BILLING_PAGE_SIZE, type FilteredTransactionsQuery, type VisibleTransactionsQuery } from '@/lib/schemas/billing-live';
 import type { ListBookingsQuery } from '@/lib/schemas/bookings';
 import type { CashReportPdfQuery, ListCashMovementsQuery } from '@/lib/schemas/cash';
 import type { ListAllExpiriesQuery } from '@/lib/schemas/expiries';
@@ -29,7 +29,7 @@ import { listAllExpiries } from './expiries.service';
 import { listFlights } from './flights.service';
 import { getCompensationSummary } from './instructor-compensation.service';
 import { getPerson, listPeople } from './people.service';
-import { listTransactions } from './transactions.service';
+import { listTransactions, readTransactionExportRows } from './transactions.service';
 
 /**
  * Excel export service (story 10.1, AC 1/2/3/4; FR-39; spine :227) — one
@@ -70,10 +70,14 @@ async function loadMessages(locale: AppLocale): Promise<Messages> {
   return (await import(`../../../messages/${locale}.json`)).default as Messages;
 }
 
+function exportTooLargeError() {
+  return new ValidationError('Too many rows match the current filters for an export — narrow them and try again.', undefined, 'EXPORT_TOO_LARGE');
+}
+
 /** Shared by both caps below — a plain, directly testable predicate (unit T2/T4) rather than duplicated inline per export function. */
 function assertWithinCap(total: number, cap: number): void {
   if (total > cap) {
-    throw new ValidationError('Too many rows match the current filters for an export — narrow them and try again.', undefined, 'EXPORT_TOO_LARGE');
+    throw exportTooLargeError();
   }
 }
 
@@ -416,8 +420,20 @@ export async function exportVisibleTransactions(actor: Actor, query: VisibleTran
   const page = await listTransactions(actor, { ...filters, pageSize: BILLING_PAGE_SIZE });
   if (billingExportFingerprint(page.items) !== fingerprint) return null;
 
+  return renderTransactionDownload(locale, format, page.items);
+}
+
+export async function exportFilteredTransactions(actor: Actor, query: FilteredTransactionsQuery, format: 'pdf' | 'xlsx') {
+  const { locale, ...filters } = query;
+  const cap = format === 'pdf' ? PDF_EXPORT_MAX_ROWS : EXPORT_MAX_ROWS;
+  const rows = await readTransactionExportRows(actor, filters, cap);
+  if (rows === null) throw exportTooLargeError();
+  return renderTransactionDownload(locale, format, rows);
+}
+
+async function renderTransactionDownload(locale: AppLocale, format: 'pdf' | 'xlsx', rows: TransactionRowDto[]) {
   const { title, columns } = await transactionExportColumns(locale, true);
-  if (format === 'xlsx') return toXlsxExport('transactions', title, columns, page.items);
+  if (format === 'xlsx') return toXlsxExport('transactions', title, columns, rows);
 
   const pdfColumns: PdfColumn<TransactionRowDto>[] = columns.map(column => ({
     header: column.header,
@@ -427,11 +443,11 @@ export async function exportVisibleTransactions(actor: Actor, query: VisibleTran
       return typeof value === 'number' ? formatCents(Math.round(value * 100), locale) : value ?? '—';
     },
   }));
-  return toPdfExport('transactions', locale, await getAirfieldBranding(), title, null, pdfColumns, page.items, undefined, { cellPadding: 2.5 });
+  return toPdfExport('transactions', locale, await getAirfieldBranding(), title, null, pdfColumns, rows, undefined, { cellPadding: 2.5 });
 }
 
-/** Both page downloads share the same eight columns. The older full Excel retains its original cell text. */
-async function transactionExportColumns(locale: AppLocale, visiblePage: boolean) {
+/** Billing downloads use the same eight table columns. The legacy Excel retains its original cell text. */
+async function transactionExportColumns(locale: AppLocale, tableLabels: boolean) {
   const messages = await loadMessages(locale);
   const t = createTranslator({ locale, messages, namespace: 'BillingPage' });
 
@@ -445,10 +461,10 @@ async function transactionExportColumns(locale: AppLocale, visiblePage: boolean)
     { header: t('table.pilot'), pdfWidth: 64, value: row => row.personName },
     { header: t('table.type'), pdfWidth: 55, value: row => {
       const label = t(`table.bookTypes.${row.bookType}`);
-      return visiblePage && (row.bookType === 'DEPOSIT' || row.bookType === 'TRANSFER') ? `${label} — ${t('table.noResultImpact')}` : label;
+      return tableLabels && (row.bookType === 'DEPOSIT' || row.bookType === 'TRANSFER') ? `${label} — ${t('table.noResultImpact')}` : label;
     } },
     { header: t('table.description'), pdfWidth: 125, value: row => row.description ? `${kindText(row)} — ${row.description}` : kindText(row) },
-    { header: t('table.method'), pdfWidth: 57, value: row => row.method ? t(`table.methods.${row.method}`) : visiblePage && row.source === 'CASH' ? t('mobile.unattributedMethod') : null },
+    { header: t('table.method'), pdfWidth: 57, value: row => row.method ? t(`table.methods.${row.method}`) : tableLabels && row.source === 'CASH' ? t('mobile.unattributedMethod') : null },
     { header: t('table.entrate'), pdfWidth: 56, value: row => ledgerClubAmountCents(row) > 0 ? ledgerClubAmountCents(row) / 100 : null, numFmt: MONEY_NUM_FMT },
     { header: t('table.uscite'), pdfWidth: 56, value: row => ledgerClubAmountCents(row) < 0 ? -ledgerClubAmountCents(row) / 100 : null, numFmt: MONEY_NUM_FMT },
     { header: t('table.status'), pdfWidth: 56, value: row => t(`table.statusOptions.${row.reversed ? 'reversed' : row.reversal ? 'reversal' : 'registered'}`) },

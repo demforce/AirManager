@@ -24,7 +24,7 @@ vi.mock('./accounts.service', () => ({ listAccountMovements: vi.fn(), getAccount
 vi.mock('./cash.service', () => ({ listCashMovements: vi.fn(), getCashReport: vi.fn() }));
 vi.mock('./expiries.service', () => ({ listAllExpiries: vi.fn() }));
 vi.mock('./instructor-compensation.service', () => ({ getCompensationSummary: vi.fn() }));
-vi.mock('./transactions.service', () => ({ listTransactions: vi.fn() }));
+vi.mock('./transactions.service', () => ({ listTransactions: vi.fn(), readTransactionExportRows: vi.fn() }));
 // Story 10.2: the PDF adapter is mocked here (unlike `buildWorkbook`, never
 // mocked for the xlsx tests above) — the CONTENTS assertion is on the props
 // passed to `renderReportPdf` (Dev Notes: "asserzioni sui contenuti a
@@ -43,7 +43,7 @@ const { listAccountMovements, getAccountOverview } = await import('./accounts.se
 const { getAirfieldBranding } = await import('./app-settings.service');
 const { renderReportPdf } = await import('@/server/adapters/pdf/document');
 const { getCompensationSummary } = await import('./instructor-compensation.service');
-const { listTransactions } = await import('./transactions.service');
+const { listTransactions, readTransactionExportRows } = await import('./transactions.service');
 const {
   EXPORT_MAX_ROWS,
   PDF_EXPORT_MAX_ROWS,
@@ -58,6 +58,7 @@ const {
   exportInstructorCompensationXlsx,
   exportTransactionsXlsx,
   exportVisibleTransactions,
+  exportFilteredTransactions,
   exportAccountStatementPdf,
   exportCashReportPdf,
   exportFlightsPdf,
@@ -113,6 +114,7 @@ beforeEach(() => {
   getAirfieldBrandingMock.mockResolvedValue(BRANDING);
   getCompensationSummaryMock.mockReset();
   listTransactionsMock.mockReset();
+  vi.mocked(readTransactionExportRows).mockReset();
 });
 
 describe('assertWithinExportCap (story 10.1, AC 4)', () => {
@@ -602,6 +604,29 @@ describe('visible transaction page downloads', () => {
     expect(pdf.columns.map(c => c.header)).toEqual(Array.from({ length: 8 }, (_, i) => sheet.getRow(1).getCell(i + 1).value));
     expect(pdf.columns[3]!.value(pdf.rows[1]!)).toBe('Fee — Service fee');
     expect(listTransactionsMock.mock.calls).toEqual(Array(2).fill([ACTOR, { page: 2, pageSize: 20, categoryId: 'test' }]));
+  });
+
+  it('downloads the whole selection in both formats with their respective caps and the same eight columns', async () => {
+    const allRows = Array.from({ length: 43 }, (_, index) => ({ ...deposit, id: String(index), description: `Item ${index}` }));
+    vi.mocked(readTransactionExportRows).mockResolvedValue(allRows);
+    const filters = { from: '2026-07-01', to: '2026-07-31', bookType: 'DEPOSIT' as const, personQuery: 'Pilot' };
+    const query = { ...filters, locale: 'en' as const };
+    const xlsx = await exportFilteredTransactions(ACTOR, query, 'xlsx');
+    const sheet = await readSheet(xlsx.buffer);
+    expect(sheet.rowCount).toBe(44);
+    expect(sheet.getRow(44).getCell(4).value).toContain('Item 42');
+    await exportFilteredTransactions(ACTOR, query, 'pdf');
+    const pdf = lastPdfProps();
+    expect(pdf.rows).toEqual(allRows);
+    expect(pdf.columns.map(column => column.header)).toEqual(Array.from({ length: 8 }, (_, i) => sheet.getRow(1).getCell(i + 1).value));
+    expect(vi.mocked(readTransactionExportRows).mock.calls).toEqual([[ACTOR, filters, EXPORT_MAX_ROWS], [ACTOR, filters, PDF_EXPORT_MAX_ROWS]]);
+  });
+
+  it.each(['pdf', 'xlsx'] as const)('refuses an oversized %s selection before rendering', async (format) => {
+    vi.mocked(readTransactionExportRows).mockResolvedValue(null);
+    await expect(exportFilteredTransactions(ACTOR, { locale: 'it' }, format)).rejects.toMatchObject({ code: 'EXPORT_TOO_LARGE' });
+    expect(getAirfieldBrandingMock).not.toHaveBeenCalled();
+    expect(renderReportPdfMock).not.toHaveBeenCalled();
   });
 
   it('refuses a changed visible page before building any document', async () => {

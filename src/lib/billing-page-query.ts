@@ -34,11 +34,17 @@ export function buildFilterQuery(filters: BillingFilters): Record<string, string
   return query;
 }
 
-export function billingPageQuery(filters: BillingFilters, page: number): URLSearchParams {
+export function billingFilterQuery(filters: BillingFilters): URLSearchParams {
   const { dateFrom, dateTo, ...other } = buildFilterQuery(filters);
-  const query = new URLSearchParams({ page: String(page) });
+  const query = new URLSearchParams();
   if (dateFrom) query.set('from', dateFrom);
   if (dateTo) query.set('to', dateTo);
   for (const [key, value] of Object.entries(other)) query.set(key, value);
+  return query;
+}
+
+export function billingPageQuery(filters: BillingFilters, page: number): URLSearchParams {
+  const query = billingFilterQuery(filters);
+  query.set('page', String(page));
   return query;
 }

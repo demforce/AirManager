@@ -934,27 +934,20 @@ test.describe('Contabilità mobile (story 15.8a)', () => {
     }
   });
 
-  test('AC 8: gli href non cambiano e il download parte davvero da dentro lo sheet con lo scrim', async ({ page, context }) => {
+  test('AC 8: i link delle transazioni esportano dal pannello mobile', async ({ page }) => {
     await login(page, ADMIN_EMAIL);
     await page.setViewportSize(PHONE);
     await gotoBilling(page);
     await page.getByTestId('export-menu-trigger').click();
-    await expect(page.getByTestId('export-menu-xls')).toHaveAttribute('href', /\/api\/v1\/transactions\/visible\/xlsx\?/);
-    await expect(page.getByTestId('export-menu-pdf')).toHaveAttribute('href', /\/api\/v1\/transactions\/visible\/pdf\?/);
+    await expect(page.getByTestId('export-menu-xls')).toHaveAttribute('href', /\/api\/v1\/transactions\/export\/xlsx\?/);
+    await expect(page.getByTestId('export-menu-pdf')).toHaveAttribute('href', /\/api\/v1\/transactions\/export\/pdf\?/);
 
-    // A `target="_blank"` entry inside a scrimmed sheet: the click must really
-    // reach it and the export request must really leave. The popup's own
-    // `url()` is `about:blank` until it commits, so the assertion is on the
-    // REQUEST the new tab issues.
-    const requested: string[] = [];
-    context.on('request', (request) => {
-      if (request.url().includes('/api/v1/transactions')) requested.push(request.url());
-    });
-    const popupPromise = context.waitForEvent('page');
-    await page.getByTestId('export-menu-xls').click();
-    const popup = await popupPromise;
-    await expect.poll(() => requested.some((url) => url.includes('/transactions/visible/xlsx?')), { timeout: 15_000 }).toBe(true);
-    await popup.close();
+    const [file] = await Promise.all([
+      page.waitForEvent('download'), page.getByTestId('export-menu-xls').click(),
+    ]);
+    expect(file.suggestedFilename()).toMatch(/\.xlsx$/i);
+    expect(await file.failure()).toBeNull();
+    expect(await file.path()).toBeTruthy();
   });
 
   test('AC 8: un pilota apre il menu Esporta dal Registro voli filtrato, anche senza voli', async ({ page }) => {

@@ -1,3 +1,4 @@
+import ExcelJS from 'exceljs';
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { ensureValidSeedExpiries, todayRome, waitForDashboardContent } from './helpers';
@@ -634,7 +635,7 @@ test.describe('Rettifica / Storna row actions (Story 12.9, AC 3)', () => {
     }
   });
 
-  test('Export in a new tab does not cancel a pending billing reconciliation', async ({ page, context }) => {
+  test('period export sees the committed reversal during a pending billing reconciliation', async ({ page }) => {
     await loginExpectingDashboard(page, ADMIN_EMAIL);
     const categoryId = await createCategory(page, `Export-Reconcile-${uniqueSuffix()}`);
     const { day1 } = uniqueDatePair();
@@ -658,11 +659,13 @@ test.describe('Rettifica / Storna row actions (Story 12.9, AC 3)', () => {
       await requested;
       await expect(page.getByTestId('billing-reverse-feedback')).toHaveText('Storno registrato.');
       await page.getByTestId('export-menu-trigger').click();
-      const popupPromise = context.waitForEvent('page');
-      await page.getByTestId('export-menu-xls').click();
-      const popup = await popupPromise;
-      await expect(popup.locator('body')).toHaveText('Le transazioni visualizzate sono cambiate. Torna a Contabilità, aggiorna la tabella e scegli di nuovo Esporta.');
-      await popup.close();
+      const [file] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-menu-xls').click()]);
+      expect(await file.failure()).toBeNull();
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.readFile((await file.path())!);
+      const sheet = workbook.worksheets[0]!;
+      expect(sheet.rowCount).toBe(3);
+      expect([sheet.getRow(2).getCell(8).text, sheet.getRow(3).getCell(8).text].sort()).toEqual(['Stornata', 'Storno']);
       releaseView();
       await expect(billingRows(page)).toHaveCount(2);
       await expect(page.getByTestId('billing-reverse-feedback')).toHaveText('Storno registrato.');

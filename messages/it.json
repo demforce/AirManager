@@ -2051,6 +2051,7 @@
       "label": "Esporta",
       "xlsLabel": "Transazioni (Excel)",
       "pdfLabel": "Transazioni (PDF)",
+      "tooManyRows": "Il limite per {format} è di {max, number} righe. Restringi i filtri per esportare le transazioni.",
       "stale": "Le transazioni visualizzate sono cambiate. Torna a Contabilità, aggiorna la tabella e scegli di nuovo Esporta."
     },
     "byCategory": {

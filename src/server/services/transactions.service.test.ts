@@ -4,8 +4,14 @@ import { listTransactionsQuerySchema } from '@/lib/schemas/transactions';
 import type { Actor } from '@/server/auth/rbac';
 import { ForbiddenError, ValidationError } from './errors';
 
+const snapshot = vi.hoisted(() => ({
+  accountMovement: { count: vi.fn(), findMany: vi.fn() },
+  cashMovement: { count: vi.fn(), findMany: vi.fn() },
+}));
+
 vi.mock('@/server/db/prisma', () => ({
   prisma: {
+    $transaction: vi.fn(async (read: (db: typeof snapshot) => Promise<unknown>) => read(snapshot)),
     flight: { groupBy: vi.fn().mockResolvedValue([]) },
     accountMovement: { findMany: vi.fn(), count: vi.fn(), aggregate: vi.fn(), groupBy: vi.fn() },
     cashMovement: { findMany: vi.fn(), count: vi.fn(), aggregate: vi.fn(), groupBy: vi.fn() },
@@ -28,7 +34,7 @@ vi.mock('./stats-rankings.service', () => ({
 vi.mock('./app-settings.service', () => ({ getSchedulingSettings: async () => ({ openTime: null, closeTime: null }) }));
 const { getStats } = await import('./stats.service');
 const { prisma } = await import('@/server/db/prisma');
-const { getLedgerRevenueByDay, getLedgerRevenueCents, listTransactions, recordTransaction } = await import('./transactions.service');
+const { getLedgerRevenueByDay, getLedgerRevenueCents, listTransactions, readTransactionExportRows, recordTransaction } = await import('./transactions.service');
 const { recordTopUp, recordAdjustment } = await import('./accounts.service');
 const { recordCashMovement } = await import('./cash.service');
 
@@ -622,6 +628,53 @@ describe('listTransactions (AC 1 — unified ledger)', () => {
 
     expect(whereArg(accountFindManyMock).AND).toContainEqual({ amountCents: { gt: 0 } });
     expect(whereArg(cashFindManyMock).AND).toContainEqual({ amountCents: { lt: 0 } });
+  });
+});
+
+describe('readTransactionExportRows', () => {
+  it('requires finance.manage before starting the export snapshot', async () => {
+    await expect(readTransactionExportRows(pilotActor(), {}, 5000)).rejects.toThrow(ForbiddenError);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it.each([5000, 10000])('checks the bounded combined count before fetching any rows over %i', async (cap) => {
+    snapshot.accountMovement.count.mockResolvedValue(1);
+    snapshot.cashMovement.count.mockResolvedValue(cap);
+    expect(await readTransactionExportRows(adminActor(), {}, cap)).toBeNull();
+    for (const source of Object.values(snapshot)) {
+      expect(source.count).toHaveBeenCalledWith(expect.objectContaining({ take: cap + 1 }));
+      expect(source.findMany).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([5000, 10000])('accepts exactly %i rows and orders the two sources together', async (cap) => {
+    const accounts = Array.from({ length: cap - 1 }, (_, i) => ({ ...baseAccountRow, id: 'am_' + i }));
+    snapshot.accountMovement.count.mockResolvedValue(accounts.length);
+    snapshot.cashMovement.count.mockResolvedValue(1);
+    snapshot.accountMovement.findMany.mockResolvedValue(accounts);
+    snapshot.cashMovement.findMany.mockResolvedValue([{ ...baseCashRow, effectiveDate: new Date('2026-07-11T00:00:00Z') }]);
+    const filters = { from: '2026-07-10', to: '2026-07-11', personQuery: 'Naka' };
+    const rows = await readTransactionExportRows(adminActor(), filters, cap);
+    expect(rows).toHaveLength(cap);
+    expect(rows?.[0]?.id).toBe('cm_1');
+    expect(rows?.at(-1)?.id).toBe('am_0');
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ isolationLevel: 'RepeatableRead' }));
+    for (const source of Object.values(snapshot)) {
+      expect(source.findMany.mock.calls[0]![0].where).toEqual(source.count.mock.calls[0]![0].where);
+    }
+    expect(accountFindManyMock).not.toHaveBeenCalled();
+    expect(cashFindManyMock).not.toHaveBeenCalled();
+  });
+
+  it('omits the account source for category filters and accepts an empty selection', async () => {
+    snapshot.cashMovement.count.mockResolvedValue(0);
+    snapshot.cashMovement.findMany.mockResolvedValue([]);
+    expect(await readTransactionExportRows(adminActor(), { categoryId: 'c1' }, 5000)).toEqual([]);
+    expect(snapshot.accountMovement.count).not.toHaveBeenCalled();
+    expect(snapshot.accountMovement.findMany).not.toHaveBeenCalled();
+    expect(snapshot.cashMovement.count).toHaveBeenCalledWith(expect.objectContaining({
+      where: { AND: expect.arrayContaining([{ categoryId: 'c1' }]) },
+    }));
   });
 });
 

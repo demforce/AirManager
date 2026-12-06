@@ -2051,6 +2051,7 @@
       "label": "Export",
       "xlsLabel": "Transactions (Excel)",
       "pdfLabel": "Transactions (PDF)",
+      "tooManyRows": "The {format} limit is {max, number} rows. Narrow your filters to export the transactions.",
       "stale": "The displayed transactions have changed. Return to Billing, refresh the table and select Export again."
     },
     "byCategory": {

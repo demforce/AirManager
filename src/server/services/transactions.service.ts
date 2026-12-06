@@ -322,40 +322,34 @@ function toCashRow(row: SelectedCashRow): InternalRow {
   };
 }
 
-/**
- * `categoryId` narrows to CASH only (AC 1's XOR) — the account side has no
- * category, so it is skipped entirely rather than querying for zero rows.
- * `bookType: 'COST'` and `unattributed` (story Billing-2) are the same kind
- * of skip: no `ACCOUNT` row is EVER a cost or lacks a `paymentMethod`
- * concern, so both narrow to `CASH` only too.
- */
-async function fetchAccountRows(filters: LedgerFilters, take?: number): Promise<InternalRow[]> {
-  if (filters.categoryId || filters.bookType === 'COST' || filters.unattributed) return [];
-  const rows = await prisma.accountMovement.findMany({
-    where: buildAccountWhere(filters),
-    select: ACCOUNT_ROW_SELECT,
-    orderBy: [{ effectiveDate: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
-    ...(take !== undefined ? { take } : {}),
-  });
-  return rows.map(toAccountRow);
+/** A null predicate skips a source that cannot contain a matching ledger entry. */
+function ledgerWhere(filters: LedgerFilters) {
+  const skipAccount = filters.categoryId || filters.bookType === 'COST' || filters.unattributed;
+  const skipCash = filters.movementType || filters.bookType === 'DEPOSIT' || filters.bookType === 'TRANSFER';
+  return {
+    account: skipAccount ? null : buildAccountWhere(filters),
+    cash: skipCash ? null : buildCashWhere(filters),
+  };
 }
 
-/**
- * `movementType` narrows to ACCOUNT only (AC 1's XOR) — same skip rationale
- * as `fetchAccountRows`. `bookType: 'DEPOSIT'`/`'TRANSFER'` (story Billing-2)
- * never occur on the `CASH` side either (a `TOP_UP`'s cash twin is always
- * hidden by the twin-dedup; a giroconto is an `ACCOUNT`-only concept) — same
- * skip.
- */
-async function fetchCashRows(filters: LedgerFilters, take?: number): Promise<InternalRow[]> {
-  if (filters.movementType || filters.bookType === 'DEPOSIT' || filters.bookType === 'TRANSFER') return [];
-  const rows = await prisma.cashMovement.findMany({
-    where: buildCashWhere(filters),
-    select: CASH_ROW_SELECT,
-    orderBy: [{ effectiveDate: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
-    ...(take !== undefined ? { take } : {}),
-  });
-  return rows.map(toCashRow);
+type LedgerReader = Pick<Prisma.TransactionClient, 'accountMovement' | 'cashMovement'>;
+type LedgerWhere = ReturnType<typeof ledgerWhere>;
+
+function countLedgerSources(db: LedgerReader, where: LedgerWhere, take?: number) {
+  const limit: { take?: number } = take === undefined ? {} : { take };
+  return Promise.all([
+    where.account ? db.accountMovement.count({ where: where.account, ...limit }) : 0,
+    where.cash ? db.cashMovement.count({ where: where.cash, ...limit }) : 0,
+  ]);
+}
+
+async function fetchLedgerRows(db: LedgerReader, where: LedgerWhere, take: number): Promise<InternalRow[]> {
+  const orderBy = [{ effectiveDate: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }] satisfies Prisma.AccountMovementOrderByWithRelationInput[];
+  const [accountRows, cashRows] = await Promise.all([
+    where.account ? db.accountMovement.findMany({ where: where.account, select: ACCOUNT_ROW_SELECT, orderBy, take }) : [],
+    where.cash ? db.cashMovement.findMany({ where: where.cash, select: CASH_ROW_SELECT, orderBy, take }) : [],
+  ]);
+  return [...accountRows.map(toAccountRow), ...cashRows.map(toCashRow)];
 }
 
 /** `effectiveDate desc, createdAt desc, id desc` (AC 1) over the MERGED union — `date` is `YYYY-MM-DD`, lexicographic order matches calendar order. */
@@ -396,35 +390,28 @@ function stripInternal(row: InternalRow): TransactionRowDto {
 export async function listTransactions(actor: Actor, query: ListTransactionsQuery): Promise<PaginatedResult<TransactionRowDto>> {
   authorize(actor, 'finance.manage');
 
-  const filters: LedgerFilters = {
-    from: query.from,
-    to: query.to,
-    personId: query.personId,
-    personQuery: query.personQuery,
-    movementType: query.movementType,
-    categoryId: query.categoryId,
-    bookType: query.bookType,
-    unattributed: query.unattributed,
-    direction: query.direction,
-  };
-
-  const skipAccountSide = Boolean(filters.categoryId) || filters.bookType === 'COST' || Boolean(filters.unattributed);
-  const skipCashSide = Boolean(filters.movementType) || filters.bookType === 'DEPOSIT' || filters.bookType === 'TRANSFER';
-
+  const where = ledgerWhere(query);
   const { skip, take } = paginationOffset(query);
-  const boundedTake = skip + take;
-
-  const [accountRows, cashRows, accountTotal, cashTotal] = await Promise.all([
-    fetchAccountRows(filters, boundedTake),
-    fetchCashRows(filters, boundedTake),
-    skipAccountSide ? Promise.resolve(0) : prisma.accountMovement.count({ where: buildAccountWhere(filters) }),
-    skipCashSide ? Promise.resolve(0) : prisma.cashMovement.count({ where: buildCashWhere(filters) }),
+  const [rows, [accountTotal, cashTotal]] = await Promise.all([
+    fetchLedgerRows(prisma, where, skip + take),
+    countLedgerSources(prisma, where),
   ]);
-
-  const merged = [...accountRows, ...cashRows].sort(compareRowsDesc);
-  const page = merged.slice(skip, skip + take).map(stripInternal);
-
+  const page = rows.sort(compareRowsDesc).slice(skip, skip + take).map(stripInternal);
   return paginate(page, accountTotal + cashTotal, query);
+}
+
+/** Return null above the cap. The counts and matching rows see the same committed ledger. */
+export async function readTransactionExportRows(actor: Actor, filters: LedgerFilters, cap: number): Promise<TransactionRowDto[] | null> {
+  authorize(actor, 'finance.manage');
+  const where = ledgerWhere(filters);
+  const rows = await prisma.$transaction(async tx => {
+    const [accountTotal, cashTotal] = await countLedgerSources(tx, where, cap + 1);
+    const total = accountTotal + cashTotal;
+    if (total > cap) return null;
+    if (total === 0) return [];
+    return fetchLedgerRows(tx, where, cap);
+  }, { isolationLevel: 'RepeatableRead' });
+  return rows && rows.sort(compareRowsDesc).map(stripInternal);
 }
 
 /**

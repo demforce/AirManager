@@ -24,6 +24,14 @@ export const billingLedgerQuerySchema = billingLiveQuerySchema.extend({
   message: 'from must not be after to',
   path: ['to'],
 });
+export const filteredTransactionsQuerySchema = billingLiveQuerySchema.omit({ page: true, pageSize: true }).extend({
+  locale: z.enum(['it', 'en']),
+}).refine(query => !query.from || !query.to || query.from <= query.to, {
+  message: 'from must not be after to',
+  path: ['to'],
+});
+export type FilteredTransactionsQuery = z.infer<typeof filteredTransactionsQuerySchema>;
+
 const fingerprintSchema = z.string().regex(/^[0-9a-f]{64}$/);
 export const billingLedgerPageSchema = transactionListResponseSchema.extend({ fingerprint: fingerprintSchema });
 export const visibleTransactionsQuerySchema = billingLiveQuerySchema.omit({ pageSize: true }).extend({

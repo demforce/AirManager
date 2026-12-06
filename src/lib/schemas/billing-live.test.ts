@@ -1,7 +1,7 @@
-import { billingSelection } from '../billing-page-query';
+import { billingFilterQuery, billingSelection } from '../billing-page-query';
 import { billingPeriodError } from '../billing-live';
 import { describe, expect, it } from 'vitest';
-import { billingLedgerQuerySchema, billingLiveQuerySchema, visibleTransactionsQuerySchema } from './billing-live';
+import { billingLedgerQuerySchema, billingLiveQuerySchema, filteredTransactionsQuerySchema, visibleTransactionsQuerySchema } from './billing-live';
 
 describe('billingLiveQuerySchema', () => {
   it('accepts only the Billing page filters and rejects export or unrelated ledger options', () => {
@@ -45,4 +45,17 @@ it('ignores ambiguous repeated deep-link values and preserves independent filter
 it('keeps a repeated date in a deep link invalid until the user edits the period', () => {
   const { filters } = billingSelection(new URLSearchParams('dateFrom=2026-01-01&dateFrom=2026-02-01'));
   expect(billingPeriodError(filters.dateFrom, filters.dateTo)).toBe('invalidDate');
+});
+
+
+it('exports only the confirmed ledger filters, translating both inclusive date bounds without pagination', () => {
+  const { filters } = billingSelection(new URLSearchParams('page=3&dateFrom=2026-01-01&dateTo=2026-01-30&categoryId=fuel&bookType=COST&personQuery=Rossi&unattributed=true'));
+  const params = Object.fromEntries(billingFilterQuery(filters));
+  const query = { locale: 'it', ...params };
+  expect(query).toEqual({ from: '2026-01-01', to: '2026-01-30', categoryId: 'fuel', bookType: 'COST', personQuery: 'Rossi', unattributed: 'true', locale: 'it' });
+  expect(filteredTransactionsQuerySchema.parse(query).unattributed).toBe(true);
+  expect(filteredTransactionsQuerySchema.safeParse({ locale: 'en' }).success).toBe(true);
+  for (const invalid of [{ page: 2 }, { pageSize: 20 }, { fingerprint: 'a'.repeat(64) }, { from: '2026-02-30' }, { to: '2025-12-31' }]) {
+    expect(filteredTransactionsQuerySchema.safeParse({ ...query, ...invalid }).success).toBe(false);
+  }
 });

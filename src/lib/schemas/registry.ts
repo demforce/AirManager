@@ -29,7 +29,7 @@ import {
 } from './aircraft';
 import { accessSecurityStatusSchema, loginPauseSchema } from './settings';
 import { forgotPasswordSchema, setPasswordSchema } from './auth-tokens';
-import { billingLedgerPageSchema, billingLedgerQuerySchema, billingLiveQuerySchema, billingLiveSnapshotSchema, visibleTransactionsQuerySchema } from './billing-live';
+import { billingLedgerPageSchema, billingLedgerQuerySchema, billingLiveQuerySchema, billingLiveSnapshotSchema, filteredTransactionsQuerySchema, visibleTransactionsQuerySchema } from './billing-live';
 import {
   bookingItemSchema,
   bookingListResponseSchema,
@@ -961,6 +961,19 @@ registry.registerPath({
 });
 
 for (const format of ['pdf', 'xlsx'] as const) {
+  registry.registerPath({
+    method: 'get',
+    path: `/api/v1/transactions/export/${format}`,
+    summary: `Export every filtered Billing transaction as ${format.toUpperCase()}`,
+    description: `Requires finance.manage. Uses ledger order across both sources and inclusive value dates. Above ${format === 'pdf' ? '5,000' : '10,000'} rows, returns 422 EXPORT_TOO_LARGE.`,
+    tags: ['Billing'],
+    security,
+    request: { query: filteredTransactionsQuerySchema },
+    responses: {
+      200: { description: 'All transactions for the applied filters.', content: format === 'pdf' ? pdfContent() : xlsxContent() },
+      ...errorResponses(401, 403, 422),
+    },
+  });
   registry.registerPath({
     method: 'get',
     path: `/api/v1/transactions/visible/${format}`,

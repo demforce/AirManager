@@ -145,45 +145,51 @@ test.describe('Financial report over the cash ledger — per-category via billin
   });
 });
 
-test('the transaction downloads follow the current page and refuse changed rows', async ({ page }) => {
+test('period downloads include newly committed rows while legacy page downloads detect changes', async ({ page }) => {
   await loginExpectingDashboard(page, ADMIN_EMAIL);
-  const categoryId = await createCategory(page, `Page export ${Date.now()}`);
-  const date = todayRome();
-  // An earlier value date makes TXN01 the only row on page two independently of clock resolution.
-  for (let i = 1; i <= 21; i++) {
-    await recordMovement(page, categoryId, i, i === 1 ? '2000-01-01' : date, `TXN${String(i).padStart(2, '0')}`);
+  const categoryId = await createCategory(page, uniqueCategoryName('Period export'));
+  const marker = (day: number) => `TXN${String(day).padStart(2, '0')}`;
+  for (let day = 1; day <= 21; day++) {
+    await recordMovement(page, categoryId, day, `1997-01-${String(day).padStart(2, '0')}`, marker(day));
   }
   await page.goto(`/en/dashboard/billing?categoryId=%20${categoryId}%20&page=2`);
   const visibleRows = page.getByTestId('transaction-row');
   await expect(visibleRows).toHaveCount(1);
   await expect(visibleRows.first()).toContainText('TXN01');
   await page.getByTestId('export-menu-trigger').click();
-  const urls = [];
-  for (const [selector, ext] of [['export-menu-pdf', 'pdf'], ['export-menu-xls', 'xlsx']] as const) {
-    const href = await page.getByTestId(selector).getAttribute('href');
-    const params = new URL(href!, page.url()).searchParams;
-    expect(params.get('page')).toBe('2');
-    expect(params.get('categoryId')).toBe(categoryId);
-    const response = await page.request.get(href!);
+  const ledger = await page.request.get(`/api/v1/billing-ledger?page=2&categoryId=${categoryId}`);
+  expect(ledger.status()).toBe(200);
+  const { fingerprint } = await ledger.json() as { fingerprint: string };
+  const legacyParams = new URLSearchParams({ page: '2', categoryId, fingerprint, locale: 'en' });
+  const fullUrls = new Map<'pdf' | 'xlsx', string>();
+  async function markers(href: string, ext: 'pdf' | 'xlsx') {
+    const response = await page.request.get(href);
     expect(response.status()).toBe(200);
     expect(response.headers()['content-disposition']).toContain(`.${ext}"`);
     const bytes = await response.body();
     if (ext === 'pdf') {
-      const text = execFileSync('pdftotext', ['-raw', '-', '-'], { input: bytes, encoding: 'utf8' });
-      expect(text.match(/TXN[0-9]{2}/g)).toEqual(['TXN01']);
-    } else {
-      const workbook = new ExcelJS.Workbook();
-      await workbook.xlsx.load(bytes as unknown as Parameters<typeof workbook.xlsx.load>[0]);
-      const sheet = workbook.worksheets[0]!;
-      expect(sheet.rowCount).toBe(2);
-      expect(sheet.getRow(2).getCell(4).text).toMatch(/ — TXN01$/);
-      expect(sheet.getRow(2).getCell(6).value).toBe(0.01);
+      const text = execFileSync('pdftotext', ['-layout', '-', '-'], { input: bytes, encoding: 'utf8' });
+      return text.match(/TXN[0-9]{2}/g) ?? [];
     }
-    urls.push(href!);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(bytes as unknown as Parameters<typeof workbook.xlsx.load>[0]);
+    const sheet = workbook.worksheets[0]!;
+    return Array.from({ length: sheet.rowCount - 1 }, (_, i) => sheet.getRow(i + 2).getCell(4).text.match(/TXN[0-9]{2}/)?.[0]);
   }
-  await recordMovement(page, categoryId, 99, date);
-  for (const url of urls) {
-    const stale = await page.request.get(url);
+
+  const expected = Array.from({ length: 21 }, (_, i) => marker(21 - i));
+  for (const [selector, ext] of [['export-menu-pdf', 'pdf'], ['export-menu-xls', 'xlsx']] as const) {
+    const href = (await page.getByTestId(selector).getAttribute('href'))!;
+    expect(Object.fromEntries(new URL(href, page.url()).searchParams)).toEqual({ categoryId, locale: 'en' });
+    fullUrls.set(ext, href);
+    expect(await markers(href, ext)).toEqual(expected);
+    expect(await markers(`/api/v1/transactions/visible/${ext}?${legacyParams}`, ext)).toEqual(['TXN01']);
+  }
+
+  await recordMovement(page, categoryId, 22, '1997-01-22', 'TXN22');
+  for (const [ext, url] of fullUrls) {
+    expect(await markers(url, ext)).toEqual(['TXN22', ...expected]);
+    const stale = await page.request.get(`/api/v1/transactions/visible/${ext}?${legacyParams}`);
     expect(stale.status()).toBe(409);
     expect(stale.headers()['content-disposition']).toBeUndefined();
     expect(await stale.text()).toBe('The displayed transactions have changed. Return to Billing, refresh the table and select Export again.');

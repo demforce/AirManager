@@ -8,8 +8,8 @@ const PDF_CONTENT_TYPE = 'application/pdf';
  * `Uint8Array` wrapping rationale (a `Buffer` is not structurally
  * assignable to the DOM `BodyInit` type).
  */
-export function pdfResponse(buffer: Buffer, filename: string): NextResponse {
-  return new NextResponse(new Uint8Array(buffer), {
+export function pdfResponse(body: Buffer | ReadableStream<Uint8Array>, filename: string): NextResponse {
+  return new NextResponse(Buffer.isBuffer(body) ? new Uint8Array(body) : body, {
     status: 200,
     headers: {
       'Content-Type': PDF_CONTENT_TYPE,

@@ -90,6 +90,8 @@ describe('generateOpenApiDocument (Story 1.5 Task 2, AC 1)', () => {
         '/api/v1/cash-report/pdf',
         '/api/v1/billing-view',
         '/api/v1/billing-ledger',
+        '/api/v1/transactions/export/pdf',
+        '/api/v1/transactions/export/xlsx',
         '/api/v1/transactions/visible/pdf',
         '/api/v1/transactions/visible/xlsx',
         '/api/v1/flights/pdf',

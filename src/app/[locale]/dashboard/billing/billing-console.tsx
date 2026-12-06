@@ -52,6 +52,7 @@ import { dismissHistoryLayerIfSameSearch, prepareHistoryNavigation } from '@/com
 import { useToast } from '@/components/ui/toast';
 import { Link } from '@/i18n/navigation';
 import { NEGATIVE_BALANCES_HREF } from '@/lib/negative-balance-links';
+import { EXPORT_MAX_ROWS, PDF_EXPORT_MAX_ROWS } from '@/lib/export-caps';
 import { buildPdfExportHref } from '@/lib/export-href';
 import { billingPeriodError } from '@/lib/billing-live';
 import { currentMonthRange } from '@/lib/period-presets';
@@ -63,7 +64,7 @@ import { ledgerClubAmountCents, type BookTypeDto, type TransactionRowDto } from 
 import { formatDateOnly, formatMinutes, formatMonthYear } from '@/lib/time';
 import { TransactionEditor, type TransactionEditorLabels } from './transaction-editor';
 import { BillingLedgerLink, useBillingLive } from './billing-live';
-import { billingPageQuery, buildFilterQuery, type BillingFilters } from '@/lib/billing-page-query';
+import { billingFilterQuery, billingPageQuery, buildFilterQuery, type BillingFilters } from '@/lib/billing-page-query';
 
 type PersonOption = { id: string; firstName: string; lastName: string };
 type CategoryOption = { id: string; name: string };
@@ -275,9 +276,8 @@ export function BillingConsole({
     ? { from: confirmedFilters.dateFrom, to: confirmedFilters.dateTo }
     : currentMonthRange(new Date(snapshot.asOf));
   const cashReportPdfHref = status !== 'invalid' && confirmedFilters && buildPdfExportHref('/api/v1/cash-report/pdf', reportPeriod, locale);
-  const exportQuery = billingPageQuery(filters, page);
-  if (ledger) exportQuery.set('fingerprint', ledger.fingerprint);
-  exportQuery.set('locale', locale);
+  const exportQuery = confirmedFilters && billingFilterQuery(confirmedFilters);
+  exportQuery?.set('locale', locale);
   const [personQueryInput, setPersonQueryInput] = useState(filters.personQuery);
   const [previousFilters, setPreviousFilters] = useState(filters);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -877,8 +877,17 @@ export function BillingConsole({
           <button type="button" className="btn billing-filters-trigger" onClick={openFilterPanel} data-testid="mobile-billing-filters-button">
             {panelActiveCount === 0 ? labels.mobile.filters : labels.mobile.filtersCount.replace('{count}', String(panelActiveCount))}
           </button>
-          {ledger && (
-            <ExportMenu label={labels.exportMenu.label} pdfLabel={labels.exportMenu.pdfLabel} pdfHref={`/api/v1/transactions/visible/pdf?${exportQuery}`} xlsLabel={labels.exportMenu.xlsLabel} xlsHref={`/api/v1/transactions/visible/xlsx?${exportQuery}`} mobileMoreLabel={labels.mobile.moreActions} />
+          {ledger && exportQuery && (
+            <ExportMenu
+              label={labels.exportMenu.label}
+              pdfLabel={labels.exportMenu.pdfLabel}
+              pdfHref={`/api/v1/transactions/export/pdf?${exportQuery}`}
+              pdfUnavailable={ledger.total > PDF_EXPORT_MAX_ROWS ? tBilling('exportMenu.tooManyRows', { format: 'PDF', max: PDF_EXPORT_MAX_ROWS }) : undefined}
+              xlsLabel={labels.exportMenu.xlsLabel}
+              xlsHref={`/api/v1/transactions/export/xlsx?${exportQuery}`}
+              xlsUnavailable={ledger.total > EXPORT_MAX_ROWS ? tBilling('exportMenu.tooManyRows', { format: 'Excel', max: EXPORT_MAX_ROWS }) : undefined}
+              mobileMoreLabel={labels.mobile.moreActions}
+            />
           )}
           <button type="button" className="btn primary" onClick={() => setEditorOpen(true)} data-testid="billing-new-transaction-button">
             <Icon.plus /> {labels.newTransaction}
