@@ -21,6 +21,7 @@
 // `npx playwright test billing-global.spec.ts --no-deps`.
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
+import { waitForDashboardContent } from './helpers';
 import { formatCents } from '../src/lib/money';
 import type { BillingLiveSnapshot } from '../src/lib/billing-live';
 
@@ -141,6 +142,48 @@ test.describe('Billing — global/serialized cases (review Billing-2 F4/F5)', { 
     const stillUnattributedResponse = await page.request.get('/api/v1/transactions?unattributed=true&pageSize=100');
     const stillUnattributed = (await stillUnattributedResponse.json()) as { items: Array<{ description: string | null }> };
     expect(stillUnattributed.items.some((item) => item.description === DESKTOP_UNATTRIBUTED_MARKER)).toBe(false);
+  });
+
+  test('negative-balance search resets the page, preserves browser history and serves its localized HTML GET without JavaScript', async ({ page, browser }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const path = '/it/dashboard/billing/negative-balances';
+    const before = new URL(path, page.url());
+    before.search = 'q=before&page=2';
+    await page.goto(before.href);
+    await waitForDashboardContent(page, page.getByTestId('negative-balances-total'));
+    const input = page.locator('#negative-balance-search');
+    const search = `After-${crypto.randomUUID()}`;
+    const documentStart = await page.evaluate(() => performance.timeOrigin);
+    await input.fill(search);
+    await input.press('Enter');
+    await expect(page).toHaveURL(new URL(`?q=${search}`, before).href);
+    await expect(page.getByTestId('negative-balances-empty')).toBeVisible();
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+    await page.goBack();
+    await expect(page).toHaveURL(before.href);
+    await expect(input).toHaveValue('before');
+    await page.goForward();
+    await expect(page).toHaveURL(new URL(`?q=${search}`, before).href);
+    await expect(input).toHaveValue(search);
+
+    const noJs = await browser.newContext({ javaScriptEnabled: false, storageState: await page.context().storageState() });
+    try {
+      const plain = await noJs.newPage();
+      await plain.goto(before.href);
+      const form = plain.locator('form:has(#negative-balance-search)');
+      await expect(form).toHaveAttribute('action', path);
+      expect(await form.evaluate((node) => (node as HTMLFormElement).method)).toBe('get');
+      const field = form.locator('#negative-balance-search');
+      await expect(field).toHaveAttribute('name', 'q');
+      const target = new URL((await form.getAttribute('action'))!, before);
+      target.searchParams.set((await field.getAttribute('name'))!, 'synthetic-native-search');
+      expect((await plain.goto(target.href))?.status()).toBe(200);
+      await expect(plain.locator('#negative-balance-search')).toHaveValue('synthetic-native-search');
+      await expect(plain.getByTestId('negative-balances-item')).toHaveCount(0);
+      await expect(plain.getByTestId('negative-balances-empty')).toHaveText(/\S/);
+    } finally {
+      await noJs.close();
+    }
   });
 
   test('17.3: preview is bounded while summary, list search and paging retain every debtor', async ({ page }) => {

@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { hashPassword } from '../src/server/auth/password';
 
 /**
  * Test-only SQL fixtures (story 19.3, D-7). Since that story the rate API
@@ -27,6 +28,18 @@ if (!connectionString) {
 const pool = new pg.Pool({ connectionString, max: 2, allowExitOnIdle: true });
 
 /** Who the fixture rows are recorded by — the seeded admin, the same actor the API calls of these specs use. */
+/** A unique active pilot for a two-session UI scenario; provisioning never queues an invitation. */
+export async function seedActivePilotLogin(personId: string): Promise<{ email: string; password: string }> {
+  const email = `dossier-${crypto.randomUUID()}@example.invalid`;
+  const password = crypto.randomUUID();
+  await pool.query(
+    `INSERT INTO "User" (id, "personId", email, "passwordHash", roles, "updatedAt")
+     VALUES (gen_random_uuid()::text, $1, $2, $3, ARRAY['PILOT']::"Role"[], now())`,
+    [personId, email, await hashPassword(password)],
+  );
+  return { email, password };
+}
+
 const ADMIN_USER = `(SELECT "id" FROM "User" WHERE "email" = 'admin@airmanager.local')`;
 
 /** An aircraft rate on any `validFrom` (past included), rewriting the row already on that date — the same upsert as `rates.service.ts#upsertAircraftRateCore`. */

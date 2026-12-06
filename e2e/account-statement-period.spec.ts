@@ -1,7 +1,8 @@
 import ExcelJS from 'exceljs';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { seedAccountAdjustments, seedAircraftRate } from './db-fixtures';
+import { registryFilterResponse } from './registry-filter-response';
+import { seedAccountAdjustments, seedActivePilotLogin, seedAircraftRate } from './db-fixtures';
 import { FAR_FUTURE_DATE, addDaysIso, ensureValidSeedExpiries, todayRome } from './helpers';
 
 /**
@@ -299,6 +300,83 @@ test.describe('Estratto conto by period — the API contract (story 19.11, AC 1-
 });
 
 test.describe('Estratto conto by period — the scheda persona (story 19.11, AC 13-19, 22-24, 27)', () => {
+  test('a period change keeps the dossier and refreshes both the total balance and the statement', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const { personId, lastName } = await createPilotPerson(page, 'Dossier');
+    await seedAccountAdjustments(personId, [{ amountCents: 4500, effectiveDate: FROM, description: 'Periodo sintetico' }]);
+    const personPath = `/it/dashboard/people/${personId}`;
+    await page.goto(personPath);
+    await expect(page.getByTestId('account-balance')).toHaveText(itMoney(4500));
+    // A second operation outside the selected period still changes the all-time balance.
+    await seedAccountAdjustments(personId, [{ amountCents: 1100, effectiveDate: '2014-04-10', description: 'Movimento esterno' }]);
+    await page.getByTestId('account-period-from').fill(FROM);
+    await page.getByTestId('account-period-to').fill(TO);
+    const body = await registryFilterResponse(page,
+      url => url.pathname === personPath && url.searchParams.get('from') === FROM,
+      () => page.getByTestId('account-period-apply').click());
+    await expect(page.getByRole('heading', { name: new RegExp(lastName) })).toBeVisible();
+    await expect(page.getByTestId('account-balance')).toHaveText(itMoney(5600));
+    await expect(page.getByTestId('account-period-closing')).toHaveText(itMoney(4500));
+    await expect(page.getByTestId('account-movement-row')).toContainText('Periodo sintetico');
+    expect(body).not.toContain(lastName);
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`${personId}$`));
+    await page.goForward();
+    await expect(page.getByTestId('account-period-from')).toHaveValue(FROM);
+  });
+
+  test('the same operator keeps a top-up draft on a changed dossier; personal access removes it', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const pilot = await createPilotPerson(page, 'Operatore');
+    const login = await seedActivePilotLogin(pilot.personId);
+    await page.goto(`/it/dashboard/people/${pilot.personId}`);
+    await page.getByTestId('account-topup-toggle').click();
+    const draft = page.getByTestId('account-topup-form');
+    await draft.locator('[name=amount]').fill('17,05');
+    await draft.locator('[name=description]').fill('Ricarica in preparazione');
+    const renamed = `Dossier-${uniqueSuffix()}`;
+    expect((await page.request.patch(`/api/v1/people/${pilot.personId}`, { data: { lastName: renamed } })).status()).toBe(200);
+    await page.getByTestId('account-period-from').fill(FROM);
+    await page.getByTestId('account-period-to').fill(TO);
+    await page.getByTestId('account-period-apply').click();
+    await expect(page.getByRole('heading', { name: new RegExp(renamed) })).toBeVisible();
+    await expect(draft.locator('[name=amount]')).toHaveValue('17,05');
+    await expect(draft.locator('[name=description]')).toHaveValue('Ricarica in preparazione');
+
+    // Deliver a real, committed adjustment's acknowledgement after sign-in on
+    // another tab. Its normal success handler refreshes the WHOLE dossier.
+    const second = await page.context().newPage();
+    await page.getByTestId('account-adjustment-toggle').click();
+    const adjustment = page.getByTestId('account-adjustment-form');
+    await adjustment.locator('[name=amount]').fill('1,05');
+    await adjustment.locator('[name=reason]').fill('Collaudo sintetico');
+    await page.route(`**/api/v1/people/${pilot.personId}/account/adjustments`, async route => {
+      const saved = await route.fetch();
+      expect(saved.ok()).toBe(true);
+      await loginExpectingDashboard(second, login.email, login.password);
+      await route.fulfill({ response: saved });
+    }, { times: 1 });
+    const sameUrl = page.url();
+    const refreshed = page.waitForResponse(response => response.request().headers().rsc === '1' &&
+      new URL(response.url()).pathname === new URL(sameUrl).pathname);
+    await page.getByTestId('account-adjustment-submit').click();
+    expect((await refreshed).ok()).toBe(true);
+    await expect(page).toHaveURL(sameUrl);
+    await expect(page.getByTestId('account-balance')).toHaveText(itMoney(105));
+    await expect(draft).toHaveCount(0);
+    await expect(page.getByTestId('account-topup-toggle')).toHaveCount(0);
+    await expect(page.getByTestId('account-adjustment-toggle')).toHaveCount(0);
+
+    // The subsequent ordinary period navigation returns to staff scope without
+    // reviving the previous operator's half-filled top-up form.
+    await loginExpectingDashboard(second, ADMIN_EMAIL);
+    await second.close();
+    await page.getByTestId('account-period-to').fill('2012-04-30');
+    await page.getByTestId('account-period-apply').click();
+    await expect(page.getByTestId('account-topup-toggle')).toBeVisible();
+    await expect(draft).toHaveCount(0);
+  });
+
   test('desktop: the default period, an invalid one refused in place, a valid one applied with its summary, balances, the opening line on the last page, the exports, and back to 12 months', async ({
     page,
   }) => {

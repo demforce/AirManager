@@ -1,3 +1,4 @@
+import { registryFilterResponse } from './registry-filter-response';
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import {
@@ -451,6 +452,63 @@ test.describe('Flight logging with automatic charges (Story 5.1, AC 1/2/3/4; Sto
     expect(response.status()).toBe(201);
     const body = (await response.json()) as { flight: { minutes: number } };
     expect(body.flight.minutes).toBe(40);
+  });
+
+  test('a selected aircraft beyond the first picker page stays named across filters without resending the catalogue', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const suffix = uniqueSuffix().slice(-8).toUpperCase();
+    // Use the supported catalog API to ensure the selected registration sorts past the first 21.
+    const catalogue = () => page.request.get('/api/v1/aircraft?pageSize=21&includeArchived=true');
+    const first = await (await catalogue()).json() as { items: { id: string; registration: string }[] };
+    for (let i = first.items.filter(option => option.registration < 'Z').length; i < 21; i++) {
+      const fixture = await page.request.post('/api/v1/aircraft', { data: { registration: `A-${suffix}-${i}`, type: 'ULM', model: 'Sintetico' } });
+      expect(fixture.status()).toBe(201);
+    }
+    const registration = `ZZ-${suffix}`;
+    const created = await page.request.post('/api/v1/aircraft', { data: { registration, type: 'ULM', model: 'Sintetico' } });
+    expect(created.status()).toBe(201);
+    const { id } = await created.json() as { id: string };
+    const options = (await (await catalogue()).json()).items as { id: string }[];
+    expect(options.some(option => option.id === id)).toBe(false);
+    await page.goto(`/it/dashboard/logbook?aircraftId=${id}`);
+    await expect(page.getByTestId('flight-filter-aircraft')).toHaveValue(registration);
+    const update = await registryFilterResponse(page,
+      url => url.pathname.endsWith('/logbook') && url.searchParams.get('flightType') === 'SCHOOL',
+      async () => { await page.getByTestId('flight-filter-type').selectOption('SCHOOL'); },
+    );
+    await expect(page).toHaveURL(/flightType=SCHOOL/);
+    await expect(page.getByTestId('flight-filter-aircraft')).toHaveValue(registration);
+    expect(update).not.toContain(options[0]!.id);
+    await page.goBack();
+    await expect(page.getByTestId('flight-filter-aircraft')).toHaveValue(registration);
+  });
+
+  test('a renamed aircraft already present in the picker gets its current label after a filter change', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const suffix = uniqueSuffix().slice(-8).toUpperCase();
+    const initial = `000-${suffix}`;
+    const current = `001-${suffix}`;
+    const created = await page.request.post('/api/v1/aircraft', { data: { registration: initial, type: 'ULM', model: 'Sintetico' } });
+    expect(created.status()).toBe(201);
+    const { id } = await created.json() as { id: string };
+    await page.goto(`/it/dashboard/logbook?aircraftId=${id}`);
+    const field = page.getByTestId('flight-filter-aircraft');
+    await expect(field).toHaveValue(initial);
+    const lastName = `000-${suffix}`;
+    expect((await page.request.post('/api/v1/people', { data: {
+      firstName: 'Nuovo', lastName, profiles: { pilot: { licenseNumber: `TST-${suffix}`, licenseType: 'PPL(A)' } },
+    } })).status()).toBe(201);
+    const update = await page.request.patch(`/api/v1/aircraft/${id}`, { data: { registration: current } });
+    expect(update.ok()).toBe(true);
+    await page.getByTestId('flight-filter-type').selectOption('SCHOOL');
+    await expect(field).toHaveValue(current);
+    await page.getByTestId('logbook-new-button').click();
+    const pilot = page.getByTestId('flight-person');
+    await pilot.click();
+    // Opening an untyped combobox browses the initial options; no search API can supply this row.
+    await page.getByRole('listbox').getByRole('option', { name: new RegExp(lastName) }).click();
+    await expect(pilot).toHaveValue(new RegExp(lastName));
+
   });
 
   test('nav shows "Registro voli" for both staff and a pilot (story 5.4, FR-17: own-access registry; story 12.8: repointed at the AirOps sidebar)', async ({

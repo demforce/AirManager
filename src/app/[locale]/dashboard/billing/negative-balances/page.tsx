@@ -1,3 +1,4 @@
+import Form from 'next/form';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { getPathname, Link, redirect } from '@/i18n/navigation';
 import { formatCents } from '@/lib/money';
@@ -45,14 +46,14 @@ export default async function NegativeBalancesPage({ params, searchParams }: Pag
       </div>
       <section className="card" aria-label={t('title')}>
         <div className="card-body">
-          <form action={getPathname({ href: NEGATIVE_BALANCES_HREF, locale })} method="get" className="filter-row" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'end', marginBottom: 12 }}>
+          <Form action={getPathname({ href: NEGATIVE_BALANCES_HREF, locale })} prefetch={false} className="filter-row" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'end', marginBottom: 12 }}>
             <div>
               <label className="fld-label" htmlFor="negative-balance-search">{t('person')}</label>
-              <input id="negative-balance-search" className="input" name="q" type="search" maxLength={120} defaultValue={q} />
+              <input key={q} id="negative-balance-search" className="input" name="q" type="search" maxLength={120} defaultValue={q} />
             </div>
             <button className="btn primary" type="submit" style={{ minHeight: 44 }}>{t('search')}</button>
             {q ? <Link className="btn" href={NEGATIVE_BALANCES_HREF} style={{ minHeight: 44 }}>{t('clear')}</Link> : null}
-          </form>
+          </Form>
           {result.items.length === 0 ? <p data-testid="negative-balances-empty">{t('empty')}</p> : (
             <div className="negative-balances-table-wrap">
               <table className="negative-balances-table">
