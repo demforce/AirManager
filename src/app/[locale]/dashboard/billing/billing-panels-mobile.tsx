@@ -17,6 +17,7 @@
 import { useCallback, useState, type ReactNode } from 'react';
 import { BottomSheet, type BottomSheetRow } from '@/components/ui/bottom-sheet';
 import { prepareHistoryNavigation } from '@/components/ui/history-layer';
+import { BillingLedgerLink } from './billing-live';
 import { Link } from '@/i18n/navigation';
 import { NEGATIVE_BALANCES_HREF } from '@/lib/negative-balance-links';
 import type { AppLocale } from '@/i18n/routing';
@@ -83,7 +84,7 @@ export function BillingPanelsMobile({ summary, monthLabel, moneyLocale, locale, 
       // secchiello is still non-empty.
       actions:
         treasury.unattributedCount > 0 ? (
-          <Link
+          <BillingLedgerLink
             href={unattributedHref}
             replace
             locale={locale as AppLocale}
@@ -92,7 +93,7 @@ export function BillingPanelsMobile({ summary, monthLabel, moneyLocale, locale, 
             data-testid="billing-panel-unattributed-link-mobile"
           >
             {labels.treasury.unattributed} · {formatCents(treasury.unattributedCents, moneyLocale)}
-          </Link>
+          </BillingLedgerLink>
         ) : undefined,
     },
     deposits: {

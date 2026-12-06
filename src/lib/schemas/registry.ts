@@ -29,7 +29,7 @@ import {
 } from './aircraft';
 import { accessSecurityStatusSchema, loginPauseSchema } from './settings';
 import { forgotPasswordSchema, setPasswordSchema } from './auth-tokens';
-import { billingLiveQuerySchema, billingLiveSnapshotSchema, visibleTransactionsQuerySchema } from './billing-live';
+import { billingLedgerPageSchema, billingLedgerQuerySchema, billingLiveQuerySchema, billingLiveSnapshotSchema, visibleTransactionsQuerySchema } from './billing-live';
 import {
   bookingItemSchema,
   bookingListResponseSchema,
@@ -283,6 +283,7 @@ registry.register('ReverseCashMovementRequest', reverseCashMovementSchema);
 registry.register('ReclassifyCashMovement', reclassifyCashMovementSchema);
 registry.register('CashReport', cashReportResponseSchema);
 registry.register('BillingLiveSnapshot', billingLiveSnapshotSchema);
+registry.register('BillingLedgerPage', billingLedgerPageSchema);
 registry.register('RequirementFailure', requirementFailureSchema);
 const requirementsNotMetDetailsRef = registry.register('RequirementsNotMetDetails', requirementsNotMetDetailsSchema);
 registry.register('RegisterFlightRequest', registerFlightSchema);
@@ -941,6 +942,20 @@ registry.registerPath({
   request: { query: billingLiveQuerySchema },
   responses: {
     200: { description: 'The reconciled Billing view.', content: jsonContent(billingLiveSnapshotSchema) },
+    ...errorResponses(401, 403, 422),
+  },
+});
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/v1/billing-ledger',
+  summary: 'Read the filtered transaction page shown in Billing',
+  description: 'Requires finance.manage. The page size is fixed at 20. Returns the effective page and an ordered fingerprint for exporting the displayed rows.',
+  tags: ['Billing'],
+  security,
+  request: { query: billingLedgerQuerySchema },
+  responses: {
+    200: { description: 'The visible ledger page.', content: jsonContent(billingLedgerPageSchema) },
     ...errorResponses(401, 403, 422),
   },
 });

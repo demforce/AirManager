@@ -533,6 +533,107 @@ test.describe('Rettifica / Storna row actions (Story 12.9, AC 3)', () => {
     await expect(billingRows(page).filter({ hasText: 'Uscita da stornare' }).getByTestId('transaction-reverse-action')).toHaveCount(0);
   });
 
+  test('the active Billing sidebar link clears the filter and Back restores its register', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    await gotoBilling(page, {});
+    const filter = page.getByTestId('billing-filter-person');
+    await filter.fill(`Nobody-${uniqueSuffix()}`);
+    await expect(page.getByTestId('billing-empty')).toBeVisible();
+    const filteredUrl = page.url();
+    const read = page.waitForResponse(response => response.url().includes('/api/v1/billing-ledger?') && !new URL(response.url()).searchParams.has('personQuery'));
+    await page.locator('.sidebar a[href$="/dashboard/billing"]').click();
+    expect((await read).ok()).toBe(true);
+    await expect(page).toHaveURL(/\/dashboard\/billing$/);
+    await expect(filter).toHaveValue('');
+    await page.goBack();
+    await expect(page).toHaveURL(filteredUrl);
+    await expect(page.getByTestId('billing-empty')).toBeVisible();
+  });
+
+  test('a reversal stays on the effective page when a clamped bookmark grows to two pages', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const categoryId = await createCategory(page, `Clamp-${uniqueSuffix()}`);
+    const { day1 } = uniqueDatePair();
+    for (let i = 1; i <= 20; i++) await recordCashMovement(page, categoryId, -1200, day1, `Riga clamp ${i}`);
+    await gotoBilling(page, { categoryId, page: '99' });
+    await expect(billingRows(page)).toHaveCount(20);
+    await billingRows(page).first().getByTestId('transaction-reverse-action').click();
+    await page.getByTestId('transaction-reverse-reason').fill('Storno controllo pagina');
+    const full = page.waitForResponse(response => response.url().includes('/api/v1/billing-view?'));
+    await page.getByTestId('transaction-reverse-confirm').click();
+    expect(new URL((await full).url()).searchParams.get('page')).toBe('1');
+    await expect(page.getByTestId('billing-pagination-status')).toHaveText('1 / 2');
+    await expect(billingRows(page)).toHaveCount(20);
+    expect(new URL(page.url()).searchParams.get('page')).toBe('99');
+    const pager = page.getByTestId('billing-page-next');
+    await pager.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('billing-pagination-status')).toHaveText('2 / 2');
+    await expect(pager).toBeFocused();
+  });
+
+  test('Back dismisses a pending row reversal without posting against the old selection', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const original = await createCategory(page, `Back-A-${uniqueSuffix()}`);
+    const other = await createCategory(page, `Back-B-${uniqueSuffix()}`);
+    const { day1 } = uniqueDatePair();
+    await recordCashMovement(page, original, -1200, day1, 'Riga A');
+    await recordCashMovement(page, other, -1300, day1, 'Riga B');
+    await gotoBilling(page, { categoryId: original });
+    await page.getByTestId('billing-filter-category').selectOption(other);
+    const posts: string[] = [];
+    page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
+    await billingRows(page).filter({ hasText: 'Riga B' }).getByTestId('transaction-reverse-action').click();
+    await page.getByTestId('transaction-reverse-reason').fill('Bozza da abbandonare');
+    await page.goBack();
+    await expect(billingRows(page)).toContainText('Riga A');
+    await expect(page.getByTestId('transaction-reverse-panel')).toHaveCount(0);
+    expect(posts).toEqual([]);
+  });
+
+  test('a new ledger filter keeps its rows when a delayed post-write reconciliation updates cash', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const original = await createCategory(page, `Original-${uniqueSuffix()}`);
+    const other = await createCategory(page, `Other-${uniqueSuffix()}`);
+    const { day1 } = uniqueDatePair();
+    await recordCashMovement(page, original, -1700, day1, 'Uscita originale');
+    await recordCashMovement(page, other, -2200, day1, 'Uscita selezionata');
+    await gotoBilling(page, { categoryId: original });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let requested!: () => void;
+    const pending = new Promise<void>((resolve) => { requested = resolve; });
+    await page.route('**/api/v1/billing-view?**', async (route) => {
+      requested();
+      await held;
+      await route.continue();
+    });
+    try {
+      await billingRows(page).filter({ hasText: 'Uscita originale' }).getByTestId('transaction-reverse-action').click();
+      await page.getByTestId('transaction-reverse-reason').fill('Storno prova filtri');
+      await page.getByTestId('transaction-reverse-confirm').click();
+      await pending;
+      const response = page.waitForResponse((r) => r.url().includes('/api/v1/billing-ledger?'));
+      await page.getByTestId('billing-filter-category').selectOption(other);
+      const body = await (await response).json();
+      expect(Object.keys(body).sort()).toEqual(['items', 'total', 'page', 'pageSize', 'fingerprint'].sort());
+      await expect(billingRows(page)).toHaveCount(1);
+      await expect(billingRows(page)).toContainText('Uscita selezionata');
+      const full = page.waitForResponse((r) => r.url().includes('/api/v1/billing-view?'));
+      release();
+      const view = await (await full).json() as BillingLiveSnapshot;
+      await expect(page.getByTestId('billing-panel-cash')).toHaveText(formatCents(view.summary.treasury.cashCents));
+      await expect(billingRows(page)).toContainText('Uscita selezionata');
+      await page.goBack();
+      await expect(billingRows(page)).toHaveCount(2);
+      await page.goForward();
+      await expect(billingRows(page)).toContainText('Uscita selezionata');
+    } finally {
+      release();
+      await page.unroute('**/api/v1/billing-view?**');
+    }
+  });
+
   test('Export in a new tab does not cancel a pending billing reconciliation', async ({ page, context }) => {
     await loginExpectingDashboard(page, ADMIN_EMAIL);
     const categoryId = await createCategory(page, `Export-Reconcile-${uniqueSuffix()}`);
@@ -644,6 +745,10 @@ test.describe('Billing RBAC (Story 12.9, AC 8)', () => {
     expect(response.status()).toBe(403);
     const body = await response.json();
     expect(body.error.code).toBe('FORBIDDEN');
+
+    const ledger = await page.request.get('/api/v1/billing-ledger?page=1');
+    expect(ledger.status()).toBe(403);
+    expect((await ledger.json()).error.code).toBe('FORBIDDEN');
 
     const liveView = await page.request.get('/api/v1/billing-view?page=1&pageSize=20');
     expect(liveView.status()).toBe(403);

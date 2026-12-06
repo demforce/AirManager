@@ -1966,6 +1966,8 @@
   },
   "BillingPage": {
     "title": "Billing",
+    "ledgerLoading": "Loading transactions…",
+    "ledgerError": "Could not load transactions. Reload the page to try again.",
     "refreshError": "The change was saved, but the data did not update. Reload the page.",
     "sub": "{count, plural, one {# transaction} other {# transactions}} · {period}",
     "periodAll": "full history",

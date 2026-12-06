@@ -1966,6 +1966,8 @@
   },
   "BillingPage": {
     "title": "Contabilità",
+    "ledgerLoading": "Caricamento delle transazioni…",
+    "ledgerError": "Impossibile caricare le transazioni. Ricarica la pagina per riprovare.",
     "refreshError": "Operazione registrata, ma i dati non si sono aggiornati. Ricarica la pagina.",
     "sub": "{count, plural, one {# transazione} other {# transazioni}} · {period}",
     "periodAll": "storico completo",
