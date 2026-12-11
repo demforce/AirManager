@@ -1846,7 +1846,11 @@ test.describe('Booking approval workflow UI (Story 12.3, AC 3)', () => {
 
     await page.context().clearCookies();
     await loginExpectingDashboard(page, ADMIN_EMAIL);
-    const row = await findBookingRow(page, aircraft.registration);
+    // This workflow owns one aircraft. Its real filter keeps the fixture visible
+    // even as parallel tests add earlier bookings on other aircraft.
+    await page.goto(`/it/dashboard/bookings?aircraft=${aircraft.id}`);
+    await waitForDashboardContent(page, page.getByTestId('schedule-section'));
+    const row = page.getByTestId('booking-row').filter({ hasText: aircraft.registration });
     await expect(row).toContainText('In attesa');
     return { aircraft, bookingId: booking.id, row };
   }
@@ -1880,7 +1884,7 @@ test.describe('Booking approval workflow UI (Story 12.3, AC 3)', () => {
   test('staff rejects a PENDING booking with a required reason, the reason shows under the badge; "Riapri" reopens it back to PENDING', async ({
     page,
   }) => {
-    const { aircraft, row } = await setupPendingBookingAsStaff(page);
+    const { row } = await setupPendingBookingAsStaff(page);
 
     await row.getByTestId('booking-reject-action').click();
 
@@ -1893,21 +1897,19 @@ test.describe('Booking approval workflow UI (Story 12.3, AC 3)', () => {
     await page.getByTestId('booking-deny-submit').click();
     await expect(page.getByTestId('toast').filter({ hasText: 'Prenotazione rifiutata.' })).toBeVisible();
 
-    // Review 12.3 F5: re-located after `router.refresh()` (see the approve
-    // test's own comment above) — the row's page can shift between actions
-    // on a dirty, concurrently-written-to dev DB.
-    const rejectedRow = await findBookingRow(page, aircraft.registration);
-    await expect(rejectedRow).toContainText('Rifiutata');
-    await expect(rejectedRow).toContainText(reason);
-    await expect(rejectedRow.getByTestId('booking-reject-action')).toHaveCount(0);
-    await expect(rejectedRow.getByTestId('booking-approve-action')).toHaveCount(0);
+    // Reload the filtered list to check the persisted decision.
+    await page.reload();
+    await expect(row).toContainText('Rifiutata');
+    await expect(row).toContainText(reason);
+    await expect(row.getByTestId('booking-reject-action')).toHaveCount(0);
+    await expect(row.getByTestId('booking-approve-action')).toHaveCount(0);
 
-    await rejectedRow.getByTestId('booking-reopen-action').click();
+    await row.getByTestId('booking-reopen-action').click();
     await expect(page.getByTestId('toast').filter({ hasText: 'Prenotazione riaperta.' })).toBeVisible();
 
-    const reopenedRow = await findBookingRow(page, aircraft.registration);
-    await expect(reopenedRow).toContainText('In attesa');
-    await expect(reopenedRow.getByTestId('booking-approve-action')).toBeVisible();
+    await page.reload();
+    await expect(row).toContainText('In attesa');
+    await expect(row.getByTestId('booking-approve-action')).toBeVisible();
   });
 
   test('staff marks an APPROVED booking Effettuato (and a second one Assente); both then only offer "Riapri"', async ({ page }) => {
