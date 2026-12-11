@@ -53,17 +53,17 @@ test('18.2a: filtered chips count the cumulative rows a unique person will see',
   await expect(page.getByTestId('scadenze-membership-fee-button-mobile')).toBeVisible();
 });
 
-test('18.2a: mobile fold and desktop page-head geometry in both locales and themes', async ({ page }) => {
-  await login(page);
-  const routes = [
-    ['expiries', '[data-testid="mobile-scadenze-list"]', 320],
-    ['billing', '[data-testid="mobile-billing-list"]', 350],
-    ['logbook', '[data-testid="mobile-flights-list"]', 350],
-    ['fleet', '[data-testid="mobile-fleet-grid"]', 324.44],
-    ['pilots', '[data-testid="mobile-pilots-list"]', 324.44],
-    ['instructors', '[data-testid="mobile-instructors-list"]', 388.25],
-  ] as const;
-  for (const locale of ['it', 'en']) {
+for (const locale of ['it', 'en'] as const) {
+  test(`18.2a: mobile fold and desktop page-head geometry in ${locale} and both themes`, async ({ page }) => {
+    await login(page);
+    const routes = [
+      ['expiries', '[data-testid="mobile-scadenze-list"]', 320],
+      ['billing', '[data-testid="mobile-billing-list"]', 350],
+      ['logbook', '[data-testid="mobile-flights-list"]', 350],
+      ['fleet', '[data-testid="mobile-fleet-grid"]', 324.44],
+      ['pilots', '[data-testid="mobile-pilots-list"]', 324.44],
+      ['instructors', '[data-testid="mobile-instructors-list"]', 388.25],
+    ] as const;
     for (const [route, selector, limit] of routes) {
       await page.setViewportSize({ width: 375, height: 812 });
       await page.goto(`/${locale}/dashboard/${route}`);
@@ -110,8 +110,8 @@ test('18.2a: mobile fold and desktop page-head geometry in both locales and them
       });
       expect(box, `${locale}/${route || 'overview'} desktop box`).toEqual([260, 85.84, 992, 51.44]);
     }
-  }
-});
+  });
+}
 
 test('18.2a: pilot and student keep their distinct mobile headings and read-only logbook', async ({ page }) => {
   for (const email of ['pilot@airmanager.local', 'student@airmanager.local']) {
