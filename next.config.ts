@@ -1,3 +1,4 @@
+import { previewBuildProfile } from './src/lib/private-preview-profile.mjs';
 import type { NextConfig } from 'next';
 import createNextIntlPlugin from 'next-intl/plugin';
 
@@ -19,6 +20,14 @@ const contentSecurityPolicy = [
 ].join('; ');
 
 const nextConfig: NextConfig = {
+  // Only the target class is embedded. Connection strings and key material are runtime-only.
+  env: { AIRMANAGER_COMPILED_PREVIEW_PROFILE: previewBuildProfile(process.env) },
+  serverExternalPackages: ['pdfkit'],
+  outputFileTracingIncludes: {
+    '/api/v1/**/pdf': ['./src/server/adapters/pdf/fonts/*'],
+    '/*/email-access': ['./src/server/auth/data/*'],
+    '/api/v1/auth/set-password': ['./src/server/auth/data/*'],
+  },
   // Dev-only: Next 16 blocks /_next/* dev resources from non-localhost
   // origins, which silently prevents hydration when browsing the dev
   // server via LAN IP (VirtualBox host-only adapter).
@@ -36,6 +45,13 @@ const nextConfig: NextConfig = {
           // No Strict-Transport-Security here: the app intentionally supports
           // plain-HTTP LAN browsing (e.g. the allowedDevOrigins IP above).
           // HSTS belongs at the TLS-terminating reverse proxy, not here.
+        ],
+      },
+      {
+        source: '/:locale(it|en)/email-access',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Cache-Control', value: 'private, no-store, max-age=0' },
         ],
       },
     ];

@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const sendMailMock = vi.fn();
 const createTransportMock = vi.fn(() => ({ sendMail: sendMailMock }));
 
-vi.mock('nodemailer', () => ({ default: { createTransport: createTransportMock } }));
+vi.mock('airmanager-smtp', () => ({ default: { createTransport: createTransportMock } }));
 
 vi.mock('@/lib/env', () => ({
   env: { SMTP_HOST: 'localhost', SMTP_PORT: 1025, MAIL_FROM: 'AirManager <no-reply@airmanager.local>' },

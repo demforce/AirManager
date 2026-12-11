@@ -1,11 +1,16 @@
-import { apiRoute } from '@/lib/api/handler';
-import { sendSmtpTestEmail } from '@/server/services/smtp-test-email.service';
+import { apiRoute, errorEnvelope } from '@/lib/api/handler';
+import { mailProbeMode, runPreviewMailProbe } from '@/server/services/preview-mail-probe';
+import { readMailHealth, sendSmtpTestEmail } from '@/server/services/smtp-test-email.service';
 
-/**
- * Thin route (AD-1) — story 12.11, AC 1/2. `settings.manage` (real gate in
- * the service). `{ sent: boolean }` — `sent: false` on a mail-transport
- * failure, never a 5xx (the service's own contract).
- */
+export const GET = apiRoute({ handle: ({ actor }) => readMailHealth(actor) });
 export const POST = apiRoute({
-  handle: async ({ actor }) => sendSmtpTestEmail(actor),
+  sanitizeUnexpected: true,
+  handle: async ({ actor, request }) => {
+    if (mailProbeMode() === 'smtp') return sendSmtpTestEmail(actor);
+    const result = await runPreviewMailProbe(actor, request);
+    if (result.outcome === 'RATE_LIMITED') {
+      return Response.json(errorEnvelope('PROBE_RATE_LIMITED', 'One manual test is allowed every 15 minutes.'), { status: 429 });
+    }
+    return result;
+  },
 });
