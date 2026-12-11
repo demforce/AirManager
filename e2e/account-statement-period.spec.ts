@@ -614,7 +614,7 @@ test.describe('Estratto conto by period — the scheda persona (story 19.11, AC 
 });
 
 test.describe('Estratto conto by period — the export cap and the self face (story 19.11, AC 21, 25)', () => {
-  test('over 5 000 movements in the period the PDF entry is a readable message, not a link — the Excel stays; under it both are links (AC 25)', async ({ page }) => {
+  test('over 5 000 movements in the period the PDF entry is a readable message, not a link — the Excel stays; under it both are links (AC 25)', { tag: '@ledger-volume' }, async ({ page }) => {
     test.slow();
     await loginExpectingDashboard(page, ADMIN_EMAIL);
     const heavy = await createPilotPerson(page, 'Tetto');

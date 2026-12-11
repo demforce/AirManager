@@ -61,7 +61,7 @@ export default defineConfig({
       ],
       // These tests read or write global settings/ledger state. Run them
       // only in their serialized projects below.
-      grepInvert: /@global-catalogue|@ledger-global|@picker-cap/,
+      grepInvert: /@global-catalogue|@ledger-global|@picker-cap|@ledger-volume/,
       use: sharedUse,
     },
     {
@@ -214,6 +214,16 @@ export default defineConfig({
     {
       name: 'credential-mail', testMatch: ['**/credential-mail.spec.ts', '**/email-access-retry.spec.ts', '**/access-security.spec.ts'], workers: 1,
       dependencies: ['picker-cap'], use: sharedUse,
+    },
+    {
+      // This fixture makes unfiltered ledger PDFs unavailable for every account.
+      // Run it after the browser checks that need a ledger below the export cap.
+      name: 'ledger-volume',
+      testMatch: '**/account-statement-period.spec.ts',
+      grep: /@ledger-volume/,
+      workers: 1,
+      dependencies: ['credential-mail'],
+      use: sharedUse,
     },
   ],
   webServer: {
