@@ -1,3 +1,4 @@
+import { scheduleIssuedAccessMail } from '@/server/services/after-access-mail';
 import { boundedOptions, PICKER_LIMIT } from '@/lib/picker';
 import { apiRoute } from '@/lib/api/handler';
 import { createPersonSchema, listPeopleQuerySchema } from '@/lib/schemas/people';
@@ -31,5 +32,5 @@ export const GET = apiRoute({
 export const POST = apiRoute({ sanitizeUnexpected: true,
   bodySchema: createPersonSchema,
   successStatus: 201,
-  handle: async ({ actor, body }) => createPerson(actor, body),
+  handle: async ({ actor, body }) => createPerson(actor, body, scheduleIssuedAccessMail),
 });

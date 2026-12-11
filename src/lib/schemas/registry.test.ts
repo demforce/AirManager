@@ -89,6 +89,11 @@ describe('generateOpenApiDocument (Story 1.5 Task 2, AC 1)', () => {
         '/api/v1/people/{id}/account/pdf',
         '/api/v1/cash-report/pdf',
         '/api/v1/billing-view',
+        '/api/v1/billing-ledger',
+        '/api/v1/transactions/export/pdf',
+        '/api/v1/transactions/export/xlsx',
+        '/api/v1/transactions/visible/pdf',
+        '/api/v1/transactions/visible/xlsx',
         '/api/v1/flights/pdf',
         '/api/v1/expiries/pdf',
         '/api/v1/settings/airfield',
@@ -155,6 +160,17 @@ describe('generateOpenApiDocument (Story 1.5 Task 2, AC 1)', () => {
     expect(Object.keys(schemas?.['BillingLiveSnapshot']?.properties ?? {}).sort()).toEqual([
       'asOf', 'compensation', 'negativeBalances', 'summary', 'transactions',
     ]);
+  });
+
+  it('documents the authorized ledger endpoint, visible filters and fingerprint', () => {
+    const operation = (doc.paths as Record<string, Record<string, { responses: Record<string, unknown>; security?: unknown; parameters?: Array<{ name: string }> }>>)['/api/v1/billing-ledger']?.['get'];
+    expect(operation?.security).toEqual([{ cookieAuth: [] }]);
+    expect(Object.keys(operation?.responses ?? {}).sort()).toEqual(['200', '401', '403', '422', '500']);
+    expect(operation?.parameters?.map(parameter => parameter.name).sort()).toEqual([
+      'bookType', 'categoryId', 'from', 'page', 'pageSize', 'personQuery', 'to', 'unattributed',
+    ]);
+    const schemas = doc.components?.schemas as Record<string, { properties?: Record<string, unknown> }>;
+    expect(Object.keys(schemas.BillingLedgerPage?.properties ?? {}).sort()).toEqual(['fingerprint', 'items', 'page', 'pageSize', 'total']);
   });
 
   it('documents GET/PUT /api/v1/settings/currency — GET without a permission gate (401 only), PUT 401/403/422 (story 19.8, D-8)', () => {

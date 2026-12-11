@@ -1,10 +1,11 @@
 import { PICKER_LIMIT } from '@/lib/picker';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { redirect } from '@/i18n/navigation';
-import { buildExportHref } from '@/lib/export-href';
+import { BILLING_PAGE_SIZE } from '@/lib/schemas/billing-live';
+import { readBillingLedgerPage } from '@/server/services/billing-ledger.service';
+import { billingSelection } from '@/lib/billing-page-query';
 import type { BookTypeDto } from '@/lib/schemas/transactions';
-import { projectBillingCompensation, projectBillingNegativeBalances } from '@/lib/billing-live';
-import { formatDateOnly } from '@/lib/time';
+import { billingPeriodError, projectBillingCompensation, projectBillingNegativeBalances } from '@/lib/billing-live';
 import { hasPermission } from '@/server/auth/rbac';
 import { getSessionActor } from '@/server/auth/session';
 import { getNegativeBalanceSummary } from '@/server/services/accounts.service';
@@ -12,25 +13,14 @@ import { getBillingSummary } from '@/server/services/billing-summary.service';
 import { listCashCategories } from '@/server/services/cash.service';
 import { getCompensationSummary } from '@/server/services/instructor-compensation.service';
 import { listPeople } from '@/server/services/people.service';
-import { listTransactions } from '@/server/services/transactions.service';
-import { BillingConsole, type BillingFilters } from './billing-console';
+import { BillingConsole } from './billing-console';
 import { BillingPanels } from './billing-panels';
 import { BillingLiveProvider, BillingPageSub } from './billing-live';
 
 type PageProps = {
   params: Promise<{ locale: string }>;
-  searchParams: Promise<{ page?: string; dateFrom?: string; dateTo?: string; bookType?: string; categoryId?: string; personQuery?: string; unattributed?: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
-
-/** The ledger's own page size. */
-const TX_PAGE_SIZE = 20;
-
-const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-const BOOK_TYPES: readonly BookTypeDto[] = ['REVENUE', 'COST', 'DEPOSIT', 'TRANSFER'];
-
-function sanitizeDateParam(value: string | undefined): string | undefined {
-  return value && DATE_ONLY_PATTERN.test(value) ? value : undefined;
-}
 
 /**
  * Contabilità (epic 12, story 12.9; reworked story Billing-2) — AirOps-
@@ -70,12 +60,11 @@ export default async function BillingPage({ params, searchParams }: PageProps) {
     return;
   }
 
-  const dateFrom = sanitizeDateParam(sp.dateFrom);
-  const dateTo = sanitizeDateParam(sp.dateTo);
-  const bookTypeParam = sp.bookType && (BOOK_TYPES as readonly string[]).includes(sp.bookType) ? (sp.bookType as BookTypeDto) : undefined;
-  const categoryId = sp.categoryId || undefined;
-  const personQuery = sp.personQuery || undefined;
-  const unattributed = sp.unattributed === 'true';
+  const { filters, page } = billingSelection({ getAll: key => {
+    const value = sp[key];
+    return typeof value === 'string' ? [value] : value ?? [];
+  } });
+  const { dateFrom, dateTo, bookType, categoryId, personQuery, unattributed } = filters;
 
   const peopleResult = await listPeople(actor, { page: 1, pageSize: PICKER_LIMIT + 1, profile: 'pilot-or-student', includeArchived: false });
   const personOptions = peopleResult.items.map((person) => ({ id: person.id, firstName: person.firstName, lastName: person.lastName }));
@@ -88,53 +77,25 @@ export default async function BillingPage({ params, searchParams }: PageProps) {
   const compensation = await getCompensationSummary(actor);
   const negativeBalances = await getNegativeBalanceSummary(actor);
 
-  const transactionFilters = { from: dateFrom, to: dateTo, personQuery, bookType: bookTypeParam, categoryId };
-  const txQuery = { ...transactionFilters, pageSize: TX_PAGE_SIZE, unattributed };
-  let page = Math.max(1, Number.parseInt(sp.page ?? '1', 10) || 1);
-  let result = await listTransactions(actor, { ...txQuery, page });
-  const lastPage = Math.max(1, Math.ceil(result.total / TX_PAGE_SIZE));
-  if (page > lastPage) {
-    page = lastPage;
-    result = await listTransactions(actor, { ...txQuery, page });
-  }
-
-  const displayLocale: 'it' | 'en' = locale === 'en' ? 'en' : 'it';
+  const result = billingPeriodError(dateFrom, dateTo) ? null : await readBillingLedgerPage(actor, {
+    page, pageSize: BILLING_PAGE_SIZE, from: dateFrom || undefined, to: dateTo || undefined,
+    bookType: (bookType || undefined) as BookTypeDto | undefined,
+    categoryId: categoryId || undefined, personQuery: personQuery || undefined, unattributed,
+  });
+  const displayLocale = locale === 'en' ? 'en' : 'it';
   const t = await getTranslations('BillingPage');
-
-  const exportHref = buildExportHref('/api/v1/transactions', {
-    ...transactionFilters,
-    unattributed: unattributed ? 'true' : undefined,
-  }, locale);
-
-  const periodLabel = dateFrom && dateTo
-    ? `${formatDateOnly(dateFrom, displayLocale)} – ${formatDateOnly(dateTo, displayLocale)}`
-    : dateFrom
-      ? `${t('filters.dateFrom')} ${formatDateOnly(dateFrom, displayLocale)}`
-      : dateTo
-        ? `${t('filters.dateTo')} ${formatDateOnly(dateTo, displayLocale)}`
-        : t('periodAll');
-
-
-  const filters: BillingFilters = {
-    dateFrom: dateFrom ?? '',
-    dateTo: dateTo ?? '',
-    bookType: bookTypeParam ?? '',
-    categoryId: categoryId ?? '',
-    personQuery: personQuery ?? '',
-    unattributed,
-  };
 
   return (
     <main className="page fold-billing">
       <BillingLiveProvider
-        key={JSON.stringify({ page, ...transactionFilters, unattributed })}
+        key={JSON.stringify({ page, filters })}
         initial={{ asOf: asOf.toISOString(), transactions: result, summary, compensation: projectBillingCompensation(compensation), negativeBalances: { count: negativeBalances.count, top: projectBillingNegativeBalances(negativeBalances.top) } }}
-        filters={filters}
+        filters={filters} page={page}
       >
       <div className="page-head">
         <div className="page-title-block">
           <h1 className="fold-duplicate-title">{t('title')}</h1>
-          <BillingPageSub period={periodLabel} />
+          <BillingPageSub locale={displayLocale} />
         </div>
       </div>
 
@@ -172,10 +133,8 @@ export default async function BillingPage({ params, searchParams }: PageProps) {
       />
 
       <BillingConsole
-        filters={filters}
         personOptions={personOptions}
         categoryOptions={categoryOptions}
-        exportHref={exportHref}
         moneyLocale={displayLocale}
         locale={displayLocale}
         labels={{
@@ -197,7 +156,6 @@ export default async function BillingPage({ params, searchParams }: PageProps) {
           exportMenu: { label: t('exportMenu.label'), xlsLabel: t('exportMenu.xlsLabel'), pdfLabel: t('exportMenu.pdfLabel') },
           table: {
             cardTitle: t('table.cardTitle'),
-            shown: t('table.shown', { shown: result.items.length, total: result.total }),
             date: t('table.date'),
             pilot: t('table.pilot'),
             type: t('table.type'),

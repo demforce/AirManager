@@ -29,7 +29,7 @@ import { CurrencyCard, type CurrencyCardLabels } from './currency-card';
 import { MembershipCard, type MembershipCardLabels } from './membership-card';
 import { RatingsCard, type RatingsCardLabels } from './ratings-card';
 import { SchedulingCard, type SchedulingCardLabels } from './scheduling-card';
-import { SmtpCard, type SmtpCardLabels } from './smtp-card';
+import { SmtpCard, type SmtpCardLabels, type SmtpCardProps } from './smtp-card';
 import { TreasuryCard, type TreasuryCardLabels } from './treasury-card';
 
 /** The two messages that depend on WHICH list refused the row («Esiste già un tipo…» / «…una categoria…»). */
@@ -119,7 +119,11 @@ function omit<T>(record: Record<string, T>, keys: string[]): Record<string, T> {
  * No "unsaved changes" guard on leaving and no "discard" button (D-6): the
  * bar always says what is unsaved, and a reload discards.
  */
-export function SettingsConsole({ snapshot, labels }: { snapshot: SettingsSnapshotData; labels: SettingsConsoleLabels }) {
+export function SettingsConsole({ snapshot, labels, probeMode }: {
+  snapshot: SettingsSnapshotData;
+  labels: SettingsConsoleLabels;
+  probeMode: SmtpCardProps['probeMode'];
+}) {
   const router = useRouter();
   const toast = useToast();
   const formRef = useRef<HTMLFormElement>(null);
@@ -252,6 +256,7 @@ export function SettingsConsole({ snapshot, labels }: { snapshot: SettingsSnapsh
           </div>
         </section>
         <SmtpCard
+          probeMode={probeMode}
           value={draft.smtp}
           onChange={(change) => changeSection('smtp', change)}
           errors={fieldErrors('smtp')}

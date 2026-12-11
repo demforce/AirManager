@@ -1,7 +1,12 @@
+import { stageEnrollment, stageEnrollmentSelect, stagedAccount } from '@/server/auth/staged-enrollment';
+import { resendAccessSelected } from '@/lib/resend-access.mjs';
+import { assertDemoOperator } from '@/server/db/demo-operator-identity';
+import { accessRecipientAllowed, emailAccessSelected } from '@/server/auth/email-access-mode';
+import { attemptIssuedAccessMail, type DispatchIssuedMail } from './immediate-access-mail';
 import { accountMailboxUncontested, lockMailboxWrites } from './account-mailbox';
 import { randomUUID } from 'node:crypto';
 import type { Prisma, AuthTokenType } from '@/generated/prisma/client';
-import { addressChangePurpose, credentialEligible, emailTrialEnabled } from '@/server/auth/email-trial-policy';
+import { addressChangePurpose, canDeliverCredential, credentialEligible, emailTrialEnabled } from '@/server/auth/email-trial-policy';
 import { authorize, type Actor } from '@/server/auth/rbac';
 import { prisma } from '@/server/db/prisma';
 import { ConflictError, NotFoundError, ValidationError } from './errors';
@@ -10,10 +15,10 @@ export const INVITE_TTL_MS = 7 * 86_400_000;
 export const PASSWORD_RESET_TTL_MS = 2 * 3_600_000;
 type Tx = Prisma.TransactionClient;
 export async function databaseNow(tx: Tx): Promise<Date> {
-  const [row] = await tx.$queryRaw<{
-    now: Date;
-  }[]>`SELECT clock_timestamp() AS now`;
-  return row.now;
+  // Read an absolute instant. A raw timestamptz depends on the adapter's handling of the session offset.
+  const [row] = await tx.$queryRaw<{ epochMs: number }[]>`
+    SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::double precision AS "epochMs"`;
+  return new Date(row.epochMs);
 }
 export async function lockMailAccount(tx: Tx, id: string) {
   await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${id} FOR UPDATE`;
@@ -21,7 +26,7 @@ export async function lockMailAccount(tx: Tx, id: string) {
 export async function enqueueCredential(tx: Tx, userId: string, purpose: AuthTokenType, action?: {
   operatorId: string;
   key: string;
-}, expectedEmail?: string) {
+}, expectedEmail?: string, initialStageEnrollment = false) {
   if (purpose === 'REACTIVATE_ACCOUNT' || addressChangePurpose(purpose) || purpose === 'CHANGE_ADMIN_PASSWORD') await lockMailboxWrites(tx);
   await lockMailAccount(tx, userId);
   const user = await tx.user.findUnique({
@@ -29,12 +34,19 @@ export async function enqueueCredential(tx: Tx, userId: string, purpose: AuthTok
       id: userId
     },
     select: {
-      email: true,
+      id: true, personId: true, tokenVersion: true, email: true,
       isActive: true,
-      passwordHash: true, roles: true, emailVerification: true, adminPasswordVersion: true
+      passwordHash: true, roles: true, emailVerification: true, adminPasswordVersion: true, ...stageEnrollmentSelect()
     }
   });
   if (purpose === 'INVITE' && user?.emailVerification) purpose = 'VERIFY_EMAIL';
+  if (resendAccessSelected() && (purpose === 'VERIFY_EMAIL' || purpose === 'LOGIN_LINK')) await assertDemoOperator(tx, 'airmanager_email_stage');
+  if (purpose === 'VERIFY_EMAIL' && (emailAccessSelected() || resendAccessSelected()) && user && !accessRecipientAllowed(user.email)) {
+    throw new ValidationError('This address cannot receive a verification invitation in this environment.', undefined, 'INVITE_DESTINATION_UNAVAILABLE');
+  }
+  if (action && resendAccessSelected() && (purpose === 'INVITE' || purpose === 'VERIFY_EMAIL' && !stagedAccount(user))) {
+    throw new ConflictError('This account has no eligible pending invitation.');
+  }
   const now = await databaseNow(tx);
   if (action && user && (purpose === 'VERIFY_EMAIL' || purpose === 'REACTIVATE_ACCOUNT' || emailTrialEnabled()) &&
       (purpose === 'INVITE' || !credentialEligible(user, purpose))) {
@@ -57,7 +69,7 @@ export async function enqueueCredential(tx: Tx, userId: string, purpose: AuthTok
       state: 'QUEUED' as const
     };
   }
-  if (!user || !credentialEligible(user, purpose) || expectedEmail && user.email !== expectedEmail
+  if (!user || !canDeliverCredential(user, purpose) || expectedEmail && user.email !== expectedEmail
     || user.emailVerification && !await accountMailboxUncontested(tx, userId, user.email)) {
     if (purpose === 'PASSWORD_RESET' || purpose === 'LOGIN_LINK') return null;
     if (!user) throw new NotFoundError('User not found.');
@@ -153,7 +165,7 @@ export async function enqueueCredential(tx: Tx, userId: string, purpose: AuthTok
       observedAt: now,
       nextAt: now,
       operatorId: action?.operatorId,
-      actionKey: action?.key
+      actionKey: initialStageEnrollment ? stageEnrollment.actionKey : action?.key
     }
   });
   return {
@@ -161,13 +173,14 @@ export async function enqueueCredential(tx: Tx, userId: string, purpose: AuthTok
     state: 'QUEUED' as const
   };
 }
-export async function resendInvite(actor: Actor, userId: string, key: string = randomUUID()) {
+export async function resendInvite(actor: Actor, userId: string, key: string = randomUUID(), dispatch: DispatchIssuedMail = attemptIssuedAccessMail) {
   authorize(actor, 'users.manage');
   if (!/^[a-zA-Z0-9_-]{8,128}$/.test(key)) throw new ValidationError('Invalid request key.');
   const invite = await prisma.$transaction(tx => enqueueCredential(tx, userId, 'INVITE', {
     operatorId: actor.userId,
     key
   }));
+  await dispatch(invite?.id);
   return {
     ok: true as const,
     invite

@@ -1,3 +1,4 @@
+import ExcelJS from 'exceljs';
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { ensureValidSeedExpiries, todayRome, waitForDashboardContent } from './helpers';
@@ -197,6 +198,35 @@ test.describe('Unified billing ledger (Story 12.9; Entrate/Uscite + bookType col
     await expect(billingRows(page).nth(0)).toContainText('Ricarica');
     await expect(billingRows(page).nth(0)).toContainText(pilot.lastName);
     await expect(billingRows(page).nth(1)).toContainText('Voce cassa manuale');
+  });
+
+  test('two deposits identify their owners before an adjustment on compact and wide desktops', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const owners = [
+      await createPilotPerson(page, 'Versamento-Alfa'),
+      await createPilotPerson(page, 'Versamento-Beta'),
+    ];
+    // Reserve a date outside the 2000–2009 window used for global row counts.
+    const day = '2015-02-17';
+    await recordTopUp(page, owners[0].personId, 28500, day);
+    await recordTopUp(page, owners[1].personId, 49300, day);
+    await gotoBilling(page, { dateFrom: day, dateTo: day });
+    for (const width of [1280, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const [index, owner] of owners.entries()) {
+        const amount = index === 0 ? '285,00' : '493,00';
+        const row = billingRows(page).filter({ hasText: owner.lastName });
+        await expect(row).toContainText(amount);
+        const adjust = row.getByRole('button', { name: 'Rettifica', exact: true });
+        const name = row.getByText(personOptionLabel(owner), { exact: true });
+        await row.scrollIntoViewIfNeeded();
+        expect(await row.evaluate(el => el.parentElement!.scrollLeft)).toBe(0);
+        await expect(name).toBeInViewport({ ratio: 1 });
+        await expect(adjust).toBeInViewport({ ratio: 1 });
+        // A zero-width or ellipsized cell still has the right DOM text.
+        expect(await name.evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      }
+    }
   });
 
   test('bookType filter (story Billing-2, AC 2; story 16.6b): DEPOSIT narrows to acconti (a TOP_UP and the rettifiche of its chain), REVENUE narrows to ricavi — independent of the "Categoria" filter', async ({ page }) => {
@@ -504,7 +534,108 @@ test.describe('Rettifica / Storna row actions (Story 12.9, AC 3)', () => {
     await expect(billingRows(page).filter({ hasText: 'Uscita da stornare' }).getByTestId('transaction-reverse-action')).toHaveCount(0);
   });
 
-  test('Export in a new tab does not cancel a pending billing reconciliation', async ({ page, context }) => {
+  test('the active Billing sidebar link clears the filter and Back restores its register', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    await gotoBilling(page, {});
+    const filter = page.getByTestId('billing-filter-person');
+    await filter.fill(`Nobody-${uniqueSuffix()}`);
+    await expect(page.getByTestId('billing-empty')).toBeVisible();
+    const filteredUrl = page.url();
+    const read = page.waitForResponse(response => response.url().includes('/api/v1/billing-ledger?') && !new URL(response.url()).searchParams.has('personQuery'));
+    await page.locator('.sidebar a[href$="/dashboard/billing"]').click();
+    expect((await read).ok()).toBe(true);
+    await expect(page).toHaveURL(/\/dashboard\/billing$/);
+    await expect(filter).toHaveValue('');
+    await page.goBack();
+    await expect(page).toHaveURL(filteredUrl);
+    await expect(page.getByTestId('billing-empty')).toBeVisible();
+  });
+
+  test('a reversal stays on the effective page when a clamped bookmark grows to two pages', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const categoryId = await createCategory(page, `Clamp-${uniqueSuffix()}`);
+    const { day1 } = uniqueDatePair();
+    for (let i = 1; i <= 20; i++) await recordCashMovement(page, categoryId, -1200, day1, `Riga clamp ${i}`);
+    await gotoBilling(page, { categoryId, page: '99' });
+    await expect(billingRows(page)).toHaveCount(20);
+    await billingRows(page).first().getByTestId('transaction-reverse-action').click();
+    await page.getByTestId('transaction-reverse-reason').fill('Storno controllo pagina');
+    const full = page.waitForResponse(response => response.url().includes('/api/v1/billing-view?'));
+    await page.getByTestId('transaction-reverse-confirm').click();
+    expect(new URL((await full).url()).searchParams.get('page')).toBe('1');
+    await expect(page.getByTestId('billing-pagination-status')).toHaveText('1 / 2');
+    await expect(billingRows(page)).toHaveCount(20);
+    expect(new URL(page.url()).searchParams.get('page')).toBe('99');
+    const pager = page.getByTestId('billing-page-next');
+    await pager.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('billing-pagination-status')).toHaveText('2 / 2');
+    await expect(pager).toBeFocused();
+  });
+
+  test('Back dismisses a pending row reversal without posting against the old selection', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const original = await createCategory(page, `Back-A-${uniqueSuffix()}`);
+    const other = await createCategory(page, `Back-B-${uniqueSuffix()}`);
+    const { day1 } = uniqueDatePair();
+    await recordCashMovement(page, original, -1200, day1, 'Riga A');
+    await recordCashMovement(page, other, -1300, day1, 'Riga B');
+    await gotoBilling(page, { categoryId: original });
+    await page.getByTestId('billing-filter-category').selectOption(other);
+    const posts: string[] = [];
+    page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
+    await billingRows(page).filter({ hasText: 'Riga B' }).getByTestId('transaction-reverse-action').click();
+    await page.getByTestId('transaction-reverse-reason').fill('Bozza da abbandonare');
+    await page.goBack();
+    await expect(billingRows(page)).toContainText('Riga A');
+    await expect(page.getByTestId('transaction-reverse-panel')).toHaveCount(0);
+    expect(posts).toEqual([]);
+  });
+
+  test('a new ledger filter keeps its rows when a delayed post-write reconciliation updates cash', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const original = await createCategory(page, `Original-${uniqueSuffix()}`);
+    const other = await createCategory(page, `Other-${uniqueSuffix()}`);
+    const { day1 } = uniqueDatePair();
+    await recordCashMovement(page, original, -1700, day1, 'Uscita originale');
+    await recordCashMovement(page, other, -2200, day1, 'Uscita selezionata');
+    await gotoBilling(page, { categoryId: original });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let requested!: () => void;
+    const pending = new Promise<void>((resolve) => { requested = resolve; });
+    await page.route('**/api/v1/billing-view?**', async (route) => {
+      requested();
+      await held;
+      await route.continue();
+    });
+    try {
+      await billingRows(page).filter({ hasText: 'Uscita originale' }).getByTestId('transaction-reverse-action').click();
+      await page.getByTestId('transaction-reverse-reason').fill('Storno prova filtri');
+      await page.getByTestId('transaction-reverse-confirm').click();
+      await pending;
+      const response = page.waitForResponse((r) => r.url().includes('/api/v1/billing-ledger?'));
+      await page.getByTestId('billing-filter-category').selectOption(other);
+      const body = await (await response).json();
+      expect(Object.keys(body).sort()).toEqual(['items', 'total', 'page', 'pageSize', 'fingerprint'].sort());
+      await expect(billingRows(page)).toHaveCount(1);
+      await expect(billingRows(page)).toContainText('Uscita selezionata');
+      const full = page.waitForResponse((r) => r.url().includes('/api/v1/billing-view?'));
+      release();
+      const view = await (await full).json() as BillingLiveSnapshot;
+      await expect(page.getByTestId('billing-panel-cash')).toHaveText(formatCents(view.summary.treasury.cashCents));
+      await expect(billingRows(page)).toContainText('Uscita selezionata');
+      await page.goBack();
+      await expect(billingRows(page)).toHaveCount(2);
+      await page.goForward();
+      await expect(billingRows(page)).toContainText('Uscita selezionata');
+    } finally {
+      release();
+      await page.unroute('**/api/v1/billing-view?**');
+    }
+  });
+
+  test('period export sees the committed reversal during a pending billing reconciliation', async ({ page }) => {
     await loginExpectingDashboard(page, ADMIN_EMAIL);
     const categoryId = await createCategory(page, `Export-Reconcile-${uniqueSuffix()}`);
     const { day1 } = uniqueDatePair();
@@ -528,10 +659,13 @@ test.describe('Rettifica / Storna row actions (Story 12.9, AC 3)', () => {
       await requested;
       await expect(page.getByTestId('billing-reverse-feedback')).toHaveText('Storno registrato.');
       await page.getByTestId('export-menu-trigger').click();
-      const popupPromise = context.waitForEvent('page');
-      await page.getByTestId('export-menu-xls').click();
-      const popup = await popupPromise;
-      await popup.close();
+      const [file] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-menu-xls').click()]);
+      expect(await file.failure()).toBeNull();
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.readFile((await file.path())!);
+      const sheet = workbook.worksheets[0]!;
+      expect(sheet.rowCount).toBe(3);
+      expect([sheet.getRow(2).getCell(8).text, sheet.getRow(3).getCell(8).text].sort()).toEqual(['Stornata', 'Storno']);
       releaseView();
       await expect(billingRows(page)).toHaveCount(2);
       await expect(page.getByTestId('billing-reverse-feedback')).toHaveText('Storno registrato.');
@@ -615,8 +749,98 @@ test.describe('Billing RBAC (Story 12.9, AC 8)', () => {
     const body = await response.json();
     expect(body.error.code).toBe('FORBIDDEN');
 
+    const ledger = await page.request.get('/api/v1/billing-ledger?page=1');
+    expect(ledger.status()).toBe(403);
+    expect((await ledger.json()).error.code).toBe('FORBIDDEN');
+
     const liveView = await page.request.get('/api/v1/billing-view?page=1&pageSize=20');
     expect(liveView.status()).toBe(403);
     expect((await liveView.json()).error.code).toBe('FORBIDDEN');
   });
+});
+
+test.describe('Billing date range', () => {
+  test('keeps the applied period and both exports while correcting the desktop dates', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    await gotoBilling(page, { dateFrom: '2000-01-01', dateTo: '2099-11-30', bookType: 'DEPOSIT' });
+    const from = page.getByTestId('billing-filter-date-from');
+    const to = page.getByTestId('billing-filter-date-to');
+    const exportButton = page.getByTestId('export-menu-trigger');
+    const pdf = page.getByTestId('export-menu-pdf');
+    const xls = page.getByTestId('export-menu-xls');
+    await expect(billingRows(page).first()).toBeVisible();
+    const appliedUrl = page.url();
+    const rows = await billingRows(page).allTextContents();
+
+    await from.fill('2099-12-01');
+    await expect(page.getByRole('alert').filter({ hasText: 'La data iniziale' })).toHaveText('La data iniziale non può essere successiva a quella finale.');
+    await expect(from).toHaveAccessibleDescription('La data iniziale non può essere successiva a quella finale.');
+    await expect(from).toHaveValue('2099-12-01');
+    await expect(page).toHaveURL(appliedUrl);
+    expect(await billingRows(page).allTextContents()).toEqual(rows);
+    await exportButton.click();
+    await expect(pdf).toHaveAttribute('href', /from=2000-01-01&to=2099-11-30/);
+    await expect(xls).toHaveAttribute('href', /from=2000-01-01&to=2099-11-30&bookType=DEPOSIT/);
+    await page.keyboard.press('Escape');
+
+    await to.fill('2099-12-01');
+    await expect(page).toHaveURL(/dateFrom=2099-12-01&dateTo=2099-12-01&bookType=DEPOSIT/);
+    await expect(from).not.toHaveAttribute('aria-invalid', 'true');
+    await to.fill('');
+    await expect(page).toHaveURL(/dateFrom=2099-12-01&bookType=DEPOSIT$/);
+    await exportButton.click();
+    await expect(xls).toHaveAttribute('href', /from=2099-12-01&bookType=DEPOSIT/);
+    await expect(pdf).toHaveAttribute('href', /from=2099-12-01&bookType=DEPOSIT/);
+    const monthlyPdf = new URL((await page.getByTestId('billing-cash-report-pdf').getAttribute('href'))!, page.url()).searchParams;
+    expect(monthlyPdf.get('from')).toMatch(/^\d{4}-\d\d-01$/);
+    expect(monthlyPdf.get('from')).not.toBe('2099-12-01');
+    expect(monthlyPdf.get('to')?.slice(0, 7)).toBe(monthlyPdf.get('from')?.slice(0, 7));
+  });
+
+  test('keeps the phone filters open and focuses the invalid date until corrected', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    await gotoBilling(page, { dateFrom: '2026-11-01', dateTo: '2026-11-30' });
+    await page.getByTestId('mobile-billing-filters-button').click();
+    const from = page.getByTestId('billing-filter-date-from-mobile');
+    const to = page.getByTestId('billing-filter-date-to-mobile');
+    const apply = page.getByTestId('mobile-billing-filters-apply');
+    await from.fill('2026-12-01');
+    await apply.click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(to).toBeFocused();
+    await expect(to).toHaveAttribute('aria-invalid', 'true');
+    await expect(to).toHaveAccessibleDescription('La data iniziale non può essere successiva a quella finale.');
+    await expect(page).toHaveURL(/dateFrom=2026-11-01&dateTo=2026-11-30/);
+    await to.fill('2026-12-10');
+    await apply.click();
+    await expect(page).toHaveURL(/dateFrom=2026-12-01&dateTo=2026-12-10/);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+});
+
+test('Billing date range — an inverted bookmarked period waits for correction before listing or exporting', async ({ page }) => {
+  await loginExpectingDashboard(page, ADMIN_EMAIL);
+  await gotoBilling(page, { dateFrom: '2026-12-01', dateTo: '2026-11-30', bookType: 'DEPOSIT' });
+  await expect(page.getByTestId('billing-filter-date-from')).toHaveValue('2026-12-01');
+  await expect(page.getByTestId('billing-filter-date-to')).toHaveAccessibleDescription('La data iniziale non può essere successiva a quella finale.');
+  await expect(page.getByTestId('export-menu-trigger')).toHaveCount(0);
+  await expect(page.getByTestId('billing-empty')).toHaveCount(0);
+  await expect(page.locator('.page-head')).not.toContainText('0 transazioni');
+  await expect(page.getByTestId('billing-panel-result')).toBeVisible();
+  await page.getByTestId('billing-filter-booktype').selectOption('COST');
+  await expect(page).toHaveURL(/dateFrom=2026-12-01&dateTo=2026-11-30&bookType=COST/);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByTestId('mobile-billing-list')).toContainText('La data iniziale non può essere successiva a quella finale.');
+  await expect(page.getByTestId('mobile-billing-empty')).toHaveCount(0);
+  await page.getByTestId('mobile-billing-filters-button').click();
+  await expect(page.getByTestId('billing-filter-date-from-mobile')).toHaveValue('2026-12-01');
+  await page.getByTestId('billing-filter-date-from-mobile').fill('2026-11-01');
+  await page.getByTestId('mobile-billing-filters-apply').click();
+  await expect(page).toHaveURL(/dateFrom=2026-11-01&dateTo=2026-11-30&bookType=COST/);
+  await expect(page.locator('.page-head')).toContainText('01/11/2026');
+  await page.getByTestId('export-menu-trigger').click();
+  await expect(page.getByTestId('export-menu-pdf')).toHaveAttribute('href', /from=2026-11-01&to=2026-11-30/);
+  await expect(page.getByTestId('export-menu-xls')).toHaveAttribute('href', /from=2026-11-01&to=2026-11-30&bookType=COST/);
 });

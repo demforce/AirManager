@@ -7,6 +7,7 @@ import { RankedCapFoot } from '@/components/charts/ranked-cap-foot';
 import { formatCents } from '@/lib/money';
 import type { StatsQuery, StatsResponseDto } from '@/lib/schemas/stats';
 import { formatMinutes } from '@/lib/time';
+import { MonthlySeriesTable } from './monthly-series-table';
 
 type MixKey = 'SCHOOL' | 'TOURISM';
 
@@ -31,6 +32,8 @@ const MIX_TONES: Record<MixKey, string> = {
 
 export type ReportsLabels = {
   charts: {
+    monthlyData: string;
+    month: string;
     revenue: { title: string; sub: string };
     hours: { title: string; sub: string };
     fleet: { title: string; sub: string; empty: string };
@@ -85,6 +88,15 @@ export function ReportsConsole({ stats, period, seriesLabels, moneyLocale, label
           </div>
         </div>
       </div>
+
+      <MonthlySeriesTable
+        series={stats.series}
+        locale={moneyLocale}
+        title={labels.charts.monthlyData}
+        month={labels.charts.month}
+        revenue={labels.charts.revenue.title}
+        hours={labels.charts.hours.title}
+      />
 
       <div className="card">
         <div className="card-head">

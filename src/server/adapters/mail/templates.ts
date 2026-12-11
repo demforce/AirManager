@@ -326,9 +326,9 @@ export async function buildCredentialEmail(locale: AppLocale, purpose: Credentia
 }
 
 /** The club probe has always been bilingual, independent of the administrator's locale. */
-export async function buildSmtpTestEmail(): Promise<EmailContent> {
+export async function buildSmtpTestEmail(transport: 'smtp' | 'https' = 'smtp'): Promise<EmailContent> {
   const [it, en] = await Promise.all([loadMessages('it'), loadMessages('en')]);
-  return renderClubProbe(it.Emails.layout.footer, en.Emails.layout.footer);
+  return renderClubProbe(it.Emails.layout.footer, en.Emails.layout.footer, transport);
 }
 
 export async function buildSecurityAlertEmail(locale: AppLocale, kind: 'MAIL_WORKER' | 'LOGIN_VOLUME', openedAt: Date) {

@@ -6,6 +6,7 @@
  * 1.6 (except `logo`/`acsmall`, ported verbatim with their own stroke rules).
  */
 import type { SVGProps } from 'react';
+import { AIRMANAGER_MARK } from '../../lib/airmanager-mark';
 
 const STROKE = {
   fill: 'none',
@@ -171,9 +172,9 @@ export const Icon = {
     </svg>
   ),
   logo: (p) => (
-    <svg viewBox="0 0 24 24" {...p}>
-      <path d="M4 14 L12 4 L20 14 L12 11 Z" fill="currentColor" />
-      <path d="M7 17 L17 17" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    <svg viewBox={`0 0 ${AIRMANAGER_MARK.size} ${AIRMANAGER_MARK.size}`} {...p}>
+      <path d={AIRMANAGER_MARK.chevron} fill="currentColor" />
+      <path d={AIRMANAGER_MARK.underline} stroke="currentColor" strokeWidth={AIRMANAGER_MARK.strokeWidth} strokeLinecap={AIRMANAGER_MARK.lineCap} />
     </svg>
   ),
   acsmall: (p) => (

@@ -1,4 +1,7 @@
+import { readResendAccessConfig, resendAccessSelected } from './resend-access.mjs';
+import { previewBuildProfile, stageSessionSecret, stageRuntimeReady } from './private-preview-profile.mjs';
 import { z } from 'zod';
+import { isHostedDemo, privatePreviewOrigin } from './private-demo.mjs';
 
 // The .env.example placeholders — booting production with either of these
 // would mean a known, public secret signs sessions or authorizes jobs.
@@ -78,7 +81,20 @@ export const envSchema = z
 export type Env = z.infer<typeof envSchema>;
 
 function loadEnv(): Env {
-  const parsed = envSchema.safeParse(process.env);
+  const vars = process.env;
+  const demo = isHostedDemo(vars);
+  const origin = demo ? privatePreviewOrigin(vars) : null;
+  if (demo && !origin) throw new Error('Private demo Preview origin unavailable.');
+  // Next replaces this direct expression at compile time. A CLI running source has no compiled target.
+  const built = process.env.AIRMANAGER_COMPILED_PREVIEW_PROFILE;
+  const profile = previewBuildProfile(vars);
+  if (built !== undefined && built !== profile) throw new Error('Preview build and runtime targets differ.');
+  const stage = profile === 'email-stage';
+  if (stage && (!stageRuntimeReady(vars) || (resendAccessSelected(vars) && !readResendAccessConfig(vars)))) {
+    throw new Error('Isolated email Preview configuration unavailable.');
+  }
+  const parsed = envSchema.safeParse({ ...vars, ...(origin && { APP_URL: origin }),
+    ...(stage && { AUTH_SECRET: stageSessionSecret(vars) }) });
 
   if (!parsed.success) {
     const details = z.prettifyError(parsed.error);

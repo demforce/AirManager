@@ -1,0 +1,30 @@
+.series summary {
+  min-height: 44px;
+  padding: 12px 18px;
+  cursor: pointer;
+}
+
+.series summary:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -3px;
+}
+
+.series table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.series :is(th, td) {
+  padding: 7px 12px;
+  border-top: 1px solid var(--border);
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+.series th:first-child {
+  text-align: start;
+}
+
+.series th[scope='row'] {
+  font-weight: 500;
+}

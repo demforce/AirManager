@@ -18,9 +18,8 @@ import { useTranslations } from 'next-intl';
  * shown together (never a single "role" pick, per AC 2's literal
  * instruction).
  */
-import { useState } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useCallback, useEffect, useRef } from 'react';
+import { startTransition, useCallback, useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import type { Role } from '@/generated/prisma/client';
@@ -37,7 +36,7 @@ import { dismissHistoryLayer } from '@/components/ui/history-layer';
 import { useToast } from '@/components/ui/toast';
 import { Link, useRouter } from '@/i18n/navigation';
 import type { AppLocale } from '@/i18n/routing';
-import { parseApiError } from '@/lib/api-field-errors';
+import { useTransactionErrorMessage } from '@/lib/use-transaction-error';
 import { tierOf } from '@/lib/expiry-status';
 import { avatarColorFor, initialsOf, pilotRowFlag, type BlockingDocument, type PilotRowFlag } from '@/lib/mobile-registries';
 import { formatCents, parseCents } from '@/lib/money';
@@ -45,8 +44,9 @@ import { APP_TIMEZONE, formatDateOnly } from '@/lib/time';
 import { todayDateOnlyInZone } from '@/lib/zoned-time';
 import { useIdempotentSubmission } from '@/lib/use-idempotent-submission';
 import { PilotEditor, type PilotEditorLabels } from './pilot-editor';
+import { matchesAccountAction, type PilotAccountAction } from './pilot-account-action';
 
-export type PilotUser = { id: string; email: string; roles: Role[]; isActive: boolean; passwordSet: boolean; emailVerified?: boolean; canResendVerificationInvite?: boolean } | null;
+export type PilotUser = { id: string; email: string; roles: Role[]; isActive: boolean; passwordSet: boolean; emailVerified?: boolean; canResendVerificationInvite?: boolean; stagedAccess?: boolean } | null;
 
 /** Story 19.7a (R-19-i): the currency of a pilot/student — `currency.service.ts#listCurrencyByPerson`'s row. */
 export type PilotCurrency = { current: boolean; expiresAt: string | null; daysUntil: number | null };
@@ -144,25 +144,10 @@ type PilotsConsoleProps = {
   labels: PilotsConsoleLabels;
 };
 
-/** Same debounce-before-navigating idiom as `fleet-console.tsx`/`people-manager.tsx`. */
-function useDebouncedCallback(callback: (value: string) => void, delayMs: number): (value: string) => void {
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(
-    () => () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    },
-    [],
-  );
-
-  return (value: string) => {
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => callback(value), delayMs);
-  };
-}
+type PilotFilters = { q: string; archivedOnly: boolean };
 
 type EditorTarget = { mode: 'new' } | { mode: 'edit'; pilot: PilotRow };
-type SuspendConfirm = { personId: string; userId: string; nextActive: boolean };
+type SuspendConfirm = PilotAccountAction & { surface: 'row' | 'sheet' };
 
 function userStatusTone(user: PilotUser): BadgeTone {
   if (!user) return '';
@@ -188,29 +173,49 @@ export function PilotsConsole({
   const router = useRouter();
   const tEmpty = useTranslations('EmptyState');
   const toast = useToast();
-  const [queryInput, setQueryInput] = useState(initialQuery);
-  const [archivedOnly, setArchivedOnly] = useState(initialArchivedOnly);
+  const [draftFilters, setDraftFilters] = useState<PilotFilters | null>(null);
+  const queryInput = draftFilters?.q ?? initialQuery;
+  const archivedOnly = draftFilters?.archivedOnly ?? initialArchivedOnly;
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
   const [topUpTarget, setTopUpTarget] = useState<PilotRow | null>(null);
   const [suspendConfirm, setSuspendConfirm] = useState<SuspendConfirm | null>(null);
   const [pendingUserId, setPendingUserId] = useState<string | null>(null);
   // --- phone sheet (story 15.5) ------------------------------------------
-  // Its own state, deliberately NOT the desktop's `suspendConfirm`: that one
-  // renders the inline ✓/✕ pair inside a table row, which on a phone lives in
-  // a `display: none` tree. The confirmation is the sheet's `secondStep`
-  // instead (R-15.2-a), same shape as the planning list of 15.4.
   const [sheetId, setSheetId] = useState<string | null>(null);
-  const [sheetStep, setSheetStep] = useState<'none' | 'suspend'>('none');
+  const viewKey = JSON.stringify([page, initialQuery, initialArchivedOnly]);
+  const [actionView, setActionView] = useState(viewKey);
   const sheetPrimaryRef = useRef<HTMLButtonElement>(null);
   const sheetConfirmRef = useRef<HTMLButtonElement>(null);
 
   /** Stable by contract: `MobileSheet` gates its focus effect on this callback's identity. */
   const closeSheet = useCallback((): void => {
     setSheetId(null);
-    setSheetStep('none');
+    setSuspendConfirm(null);
   }, []);
 
-  const sheetPilot = items.find((item) => item.id === sheetId) ?? null;
+  function canChangeAccess(user: PilotUser): boolean {
+    return canManageUsers && user !== null && (user.isActive || (!user.stagedAccess && (!reactivationByEmail || user.emailVerified === true)));
+  }
+
+  const sheetPilot = items.find((pilot) => pilot.id === sheetId) ?? null;
+  const confirmedPilot = suspendConfirm
+    ? items.find((pilot) => canChangeAccess(pilot.user) && matchesAccountAction(suspendConfirm, pilot))
+    : undefined;
+  const confirmingInSheet = suspendConfirm?.surface === 'sheet' && confirmedPilot?.id === sheetId;
+
+  // An effective filter/page change previously remounted the entire console.
+  // Discard row actions before rendering the new view, while preserving its search field.
+  if (actionView !== viewKey) {
+    setActionView(viewKey);
+    setEditorTarget(null);
+    setTopUpTarget(null);
+    closeSheet();
+  } else if (sheetId !== null && !sheetPilot) {
+    closeSheet();
+  } else if (suspendConfirm && !confirmedPilot) {
+    setSuspendConfirm(null);
+  }
 
   /**
    * Swapping the sheet's body removes the very button that was pressed and
@@ -219,30 +224,53 @@ export function PilotsConsole({
    * F1). Inert while no sheet is open: every ref is null then.
    */
   useEffect(() => {
-    if (sheetStep === 'suspend') sheetConfirmRef.current?.focus();
+    if (confirmingInSheet) sheetConfirmRef.current?.focus();
     else sheetPrimaryRef.current?.focus();
-  }, [sheetStep]);
+  }, [confirmingInSheet]);
 
-  function navigate(next: { q: string; archivedOnly: boolean }): void {
+  const cancelSearch = useCallback(() => {
+    if (searchTimer.current !== null) clearTimeout(searchTimer.current);
+    searchTimer.current = null;
+  }, []);
+
+  const restoreUrlFilters = useCallback(() => {
+    cancelSearch();
+    setDraftFilters(null);
+  }, [cancelSearch]);
+
+  useEffect(() => {
+    window.addEventListener('popstate', restoreUrlFilters);
+    return () => {
+      window.removeEventListener('popstate', restoreUrlFilters);
+      cancelSearch();
+    };
+  }, [cancelSearch, restoreUrlFilters]);
+
+  function navigate(next: PilotFilters): void {
+    cancelSearch();
     const params = new URLSearchParams();
     if (next.q) params.set('q', next.q);
     if (next.archivedOnly) params.set('archivedOnly', 'true');
     const search = params.toString();
-    router.push(`/dashboard/pilots${search ? `?${search}` : ''}`);
+    // Release the draft with the new server rows. An edit made while this
+    // navigation is pending stays newer than the transition's state update.
+    startTransition(() => {
+      setDraftFilters(null);
+      router.push(`/dashboard/pilots${search ? `?${search}` : ''}`);
+    });
   }
 
-  const debouncedSearch = useDebouncedCallback((value: string) => {
-    navigate({ q: value, archivedOnly });
-  }, 400);
-
-  function handleQueryChange(value: string): void {
-    setQueryInput(value);
-    debouncedSearch(value);
+  function handleQueryChange(q: string): void {
+    cancelSearch();
+    const next = { q, archivedOnly };
+    setDraftFilters(next);
+    searchTimer.current = setTimeout(() => navigate(next), 400);
   }
 
   function handleArchivedOnlyChange(checked: boolean): void {
-    setArchivedOnly(checked);
-    navigate({ q: queryInput, archivedOnly: checked });
+    const next = { q: queryInput, archivedOnly: checked };
+    setDraftFilters(next);
+    navigate(next);
   }
 
   function pageHref(targetPage: number) {
@@ -296,19 +324,16 @@ export function PilotsConsole({
     }
   }
 
-  async function handleSuspendConfirm(): Promise<void> {
-    if (!suspendConfirm) return;
-    const { userId, nextActive } = suspendConfirm;
-    setSuspendConfirm(null);
-    await setUserActive(userId, nextActive);
+  function armAccessChange(pilot: PilotRow, surface: SuspendConfirm['surface']): void {
+    if (!pilot.user || !canChangeAccess(pilot.user)) return;
+    setSuspendConfirm({ personId: pilot.id, userId: pilot.user.id, nextActive: !pilot.user.isActive, surface });
   }
 
-  async function handleSheetSuspendConfirm(pilot: PilotRow): Promise<void> {
-    if (!pilot.user) return;
-    const nextActive = !pilot.user.isActive;
-    const userId = pilot.user.id;
-    closeSheet();
-    await setUserActive(userId, nextActive);
+  async function handleSuspendConfirm(): Promise<void> {
+    if (!confirmedPilot?.user || !suspendConfirm) return;
+    if (suspendConfirm.surface === 'sheet') closeSheet();
+    else setSuspendConfirm(null);
+    await setUserActive(confirmedPilot.user.id, !confirmedPilot.user.isActive);
   }
 
   /** The one chip the phone row shows on its right, or `null` (R-15.5-c; currency since story 19.7a, D-14). */
@@ -420,7 +445,6 @@ export function PilotsConsole({
             </div>
             {items.map((pilot) => {
               const roles = roleBadges(pilot.profiles);
-              const hasUser = pilot.user !== null;
               const currencyBadge = currencyBadgeOf(pilot);
               return (
                 <div key={pilot.id} className="student-row" data-testid={`pilot-row-${pilot.id}`}>
@@ -473,8 +497,8 @@ export function PilotsConsole({
                         {labels.actions.topUp}
                       </button>
                     ) : null}
-                    {canManageUsers && hasUser && (pilot.user!.isActive || !reactivationByEmail || pilot.user!.emailVerified) ? (
-                      suspendConfirm?.personId === pilot.id ? (
+                    {canChangeAccess(pilot.user) ? (
+                      suspendConfirm?.surface === 'row' && confirmedPilot === pilot ? (
                         <>
                           <button
                             type="button"
@@ -494,7 +518,7 @@ export function PilotsConsole({
                         <button
                           type="button"
                           className="btn mini bad"
-                          onClick={() => setSuspendConfirm({ personId: pilot.id, userId: pilot.user!.id, nextActive: false })}
+                          onClick={() => armAccessChange(pilot, 'row')}
                           data-testid={`pilot-suspend-toggle-${pilot.id}`}
                         >
                           {labels.actions.suspend}
@@ -503,7 +527,7 @@ export function PilotsConsole({
                         <button
                           type="button"
                           className="btn mini ok"
-                          onClick={() => setSuspendConfirm({ personId: pilot.id, userId: pilot.user!.id, nextActive: true })}
+                          onClick={() => armAccessChange(pilot, 'row')}
                           data-testid={`pilot-reactivate-toggle-${pilot.id}`}
                         >
                           {labels.actions.reactivate}
@@ -527,7 +551,7 @@ export function PilotsConsole({
             <div className="mobile-empty-state">
               <p className="mobile-card-empty" data-testid="mobile-pilots-empty">{queryInput || archivedOnly ? tEmpty('filtered') : labels.empty}</p>
               {queryInput || archivedOnly ? (
-                <button type="button" className="btn" onClick={() => { setQueryInput(''); setArchivedOnly(false); navigate({ q: '', archivedOnly: false }); }} data-testid="mobile-pilots-clear-filters">{tEmpty('clearFilters')}</button>
+                <button type="button" className="btn" onClick={() => navigate({ q: '', archivedOnly: false })} data-testid="mobile-pilots-clear-filters">{tEmpty('clearFilters')}</button>
               ) : (
                 <button type="button" className="btn primary" onClick={() => setEditorTarget({ mode: 'new' })} data-testid="mobile-pilots-new">{labels.newPilot}</button>
               )}
@@ -578,6 +602,7 @@ export function PilotsConsole({
           <div className="card-body registry-pagination" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 16 }}>
             <Link
               href={pageHref(page - 1)}
+              onNavigate={restoreUrlFilters}
               locale={locale as AppLocale}
               aria-disabled={page <= 1}
               data-testid="pilots-page-prev"
@@ -590,6 +615,7 @@ export function PilotsConsole({
             </span>
             <Link
               href={pageHref(page + 1)}
+              onNavigate={restoreUrlFilters}
               locale={locale as AppLocale}
               aria-disabled={page >= totalPages}
               data-testid="pilots-page-next"
@@ -677,13 +703,13 @@ export function PilotsConsole({
                   {labels.actions.topUp}
                 </button>
               ) : null}
-              {canManageUsers && sheetPilot.user && (sheetPilot.user.isActive || !reactivationByEmail || sheetPilot.user.emailVerified) ? (
+              {sheetPilot.user && canChangeAccess(sheetPilot.user) ? (
                 <button
                   type="button"
                   className={sheetPilot.user.isActive ? 'btn mini bad' : 'btn mini ok'}
                   ref={sheetPrimaryRef}
                   disabled={pendingUserId === sheetPilot.user.id}
-                  onClick={() => setSheetStep('suspend')}
+                  onClick={() => armAccessChange(sheetPilot, 'sheet')}
                   data-testid={sheetPilot.user.isActive ? 'pilot-suspend-toggle-mobile' : 'pilot-reactivate-toggle-mobile'}
                 >
                   {sheetPilot.user.isActive ? labels.actions.suspend : labels.actions.reactivate}
@@ -702,11 +728,11 @@ export function PilotsConsole({
             </>
           }
           secondStep={
-            sheetStep === 'suspend' && sheetPilot.user ? (
+            confirmingInSheet && sheetPilot.user ? (
               <div className="bottom-sheet-step">
                 <p className="fld-hint">{sheetPilot.user.isActive ? labels.mobile.confirmSuspend : labels.mobile.confirmReactivate}</p>
                 <div className="bottom-sheet-actions">
-                  <button type="button" className="btn" onClick={() => setSheetStep('none')} data-testid="pilot-suspend-dismiss-mobile">
+                  <button type="button" className="btn" onClick={() => setSuspendConfirm(null)} data-testid="pilot-suspend-dismiss-mobile">
                     {labels.mobile.dismiss}
                   </button>
                   <button
@@ -714,7 +740,7 @@ export function PilotsConsole({
                     className={sheetPilot.user.isActive ? 'btn mini bad' : 'btn mini ok'}
                     ref={sheetConfirmRef}
                     disabled={pendingUserId === sheetPilot.user.id}
-                    onClick={() => void handleSheetSuspendConfirm(sheetPilot)}
+                    onClick={() => void handleSuspendConfirm()}
                     data-testid="pilot-suspend-confirm-mobile"
                   >
                     {sheetPilot.user.isActive ? labels.actions.suspend : labels.actions.reactivate}
@@ -802,6 +828,7 @@ type TopUpSlideOverProps = {
 function TopUpSlideOver({ pilot, onClose, onMutated, labels, closeLabel, successMessage }: TopUpSlideOverProps) {
   const toast = useToast();
   const { submitIdempotently, submissionError } = useIdempotentSubmission();
+  const transactionErrorMessage = useTransactionErrorMessage();
   const [formError, setFormError] = useState<string | null>(null);
 
   const {
@@ -833,8 +860,7 @@ function TopUpSlideOver({ pilot, onClose, onMutated, labels, closeLabel, success
     }
 
     if (!response.ok) {
-      const { code } = await parseApiError(response);
-      setFormError(code === 'EFFECTIVE_DATE_IN_FUTURE' ? labels.futureDateError : labels.genericError);
+      setFormError(await transactionErrorMessage(response, labels));
       return;
     }
 

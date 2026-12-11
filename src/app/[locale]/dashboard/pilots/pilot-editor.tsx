@@ -79,6 +79,7 @@ export type PilotEditorLabels = {
   medical: { subHeading: string } & ExpiryDraftEditorLabels;
   access: {
     verifiedInvites: boolean;
+    addressChange: boolean;
     verifiedEmail: string;
     pendingEmail: string;
     sectionTitle: string;
@@ -201,7 +202,7 @@ export function PilotEditor({ target, onClose, onMutated, canManageUsers, locale
                 labels={labels.access}
                 toast={toast}
                 toastLabels={toastLabels}
-                onMutated={(user) => applyPatch({ user, ...(labels.access.verifiedInvites && user?.emailVerified !== undefined && { email: user.email }) })}
+                onMutated={(user) => applyPatch({ user, ...((labels.access.addressChange || user?.stagedAccess) && user?.emailVerified !== undefined && { email: user.email }) })}
               />
             </Section>
           ) : null}
@@ -414,7 +415,7 @@ function EditPersonForm({
   /** `expiryTypeId` — the expiry row the error is shown on instead of the section (review 19.4 F2). */
   const [saveError, setSaveError] = useState<{ section: PersonSaveSection; message: string; expiryTypeId: string | null } | null>(null);
 
-  const registeredEmail = labels.access.verifiedInvites && pilot.user ? pilot.user.email : null;
+  const registeredEmail = (labels.access.addressChange || pilot.user?.stagedAccess) && pilot.user ? pilot.user.email : null;
   const changedIdentity = changedIdentityFields(identityValues, defaultValues).filter(field => field !== 'email' || registeredEmail === null);
   const profileChanges = profilesDetail && profileDraft ? profileChangesOf(profilesDetail, profileDraft) : {};
   const hasProfileChanges = Object.keys(profileChanges).length > 0;
@@ -1304,7 +1305,7 @@ function AccessSection({
             {user.emailVerified !== undefined ? (user.emailVerified ? labels.verifiedEmail : labels.pendingEmail) : user.passwordSet ? labels.statusActive : labels.statusPending}
           </Badge>
         </div>
-        {labels.verifiedInvites && user.isActive && user.emailVerified && <RequestEmailChange userId={user.id} className="btn mini" />}
+        {labels.addressChange && user.isActive && user.emailVerified && <RequestEmailChange userId={user.id} className="btn mini" />}
         {(labels.verifiedInvites ? user.canResendVerificationInvite : user.emailVerified === undefined && !user.passwordSet) ? (
           <button type="button" className="btn mini" disabled={pending} onClick={() => void handleResendInvite()} style={{ marginTop: 10 }}>
             {labels.resendInvite}

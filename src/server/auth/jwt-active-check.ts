@@ -1,5 +1,7 @@
+import { previewBuildProfile } from '@/lib/private-preview-profile.mjs';
 import type { JWT } from 'next-auth/jwt';
-import { credentialEligible, emailTrialEnabled, verifiedTrialAddress } from './email-trial-policy';
+import { stageEnrollmentSelect, stagedAccount } from './staged-enrollment';
+import { accessLinksEnabled, credentialEligible, emailTrialEnabled, verifiedTrialAddress } from './email-trial-policy';
 import { prisma } from '@/server/db/prisma';
 
 /** Re-verification interval (story 1.4, AC 2: "max 15 min di grazia"). */
@@ -36,7 +38,8 @@ export async function applyActiveRecheck(token: JWT, now: number = Date.now()): 
   const lastCheck = token.lastActiveCheck ?? 0;
   const adminPassword = token.adminPasswordVersion !== undefined;
   const trial = token.emailTrialLogin === true;
-  if (trial && !emailTrialEnabled()) return null;
+  if (!trial && previewBuildProfile(process.env) === 'email-stage') return null;
+  if (trial && !accessLinksEnabled()) return null;
   if (!emailTrialEnabled() && !trial && !adminPassword && now - lastCheck < ACTIVE_RECHECK_INTERVAL_MS) {
     return token;
   }
@@ -45,7 +48,7 @@ export async function applyActiveRecheck(token: JWT, now: number = Date.now()): 
   try {
     user = await prisma.user.findUnique({
       where: { id: token.userId },
-      select: { isActive: true, roles: true, tokenVersion: true, personId: true, ...(adminPassword && { adminPasswordVersion: true }), ...((trial || adminPassword) && { email: true, emailVerification: true }) },
+      select: { isActive: true, roles: true, tokenVersion: true, personId: true, ...(adminPassword && { id: true, adminPasswordVersion: true }), ...(adminPassword && stageEnrollmentSelect()), ...((trial || adminPassword) && { email: true, emailVerification: true }) },
     });
   } catch (error) {
     if (trial) return null;
@@ -59,8 +62,8 @@ export async function applyActiveRecheck(token: JWT, now: number = Date.now()): 
   }
 
   if (trial && (user.email !== token.email || !credentialEligible(user, 'LOGIN_LINK'))) return null;
-  if (adminPassword && user.emailVerification && !verifiedTrialAddress(user)) return null;
-  if (adminPassword && (!user.roles.includes('ADMIN') || token.adminPasswordVersion !== user.adminPasswordVersion)) {
+  if (adminPassword && user.emailVerification && (stagedAccount(user) || !verifiedTrialAddress(user))) return null;
+  if (adminPassword && (!user.roles.includes('ADMIN') || !('adminPasswordVersion' in user) || token.adminPasswordVersion !== user.adminPasswordVersion)) {
     return null;
   }
 

@@ -1,5 +1,7 @@
-import SMTPConnection from 'nodemailer/lib/smtp-connection';
-import MailComposer from 'nodemailer/lib/mail-composer';
+import { accessRecipientAllowed, emailAccessSelected, immediatePurpose } from '@/server/auth/email-access-mode';
+import { privateDemoMailDisabled } from '@/lib/private-demo.mjs';
+import SMTPConnection from 'airmanager-smtp/lib/smtp-connection';
+import MailComposer from 'airmanager-smtp/lib/mail-composer';
 import { env } from '@/lib/env';
 import { getSmtpSettingsForMailer } from '@/server/services/app-settings.service';
 import { classifySmtpError, type SmtpObservation, type SmtpPhase } from './smtp-observation';
@@ -27,7 +29,12 @@ export async function readObservedSmtpConfig() {
 export type ObservedSmtpConfig = Awaited<ReturnType<typeof readObservedSmtpConfig>>;
 
 /** SMTPConnection exposes the positive final DATA reply and lets the hard deadline close this exact connection. */
-export function submitObservedMail(config: ObservedSmtpConfig, message: MailMessage, stillEligible?: () => Promise<boolean>): Promise<SmtpObservation> {
+export function submitObservedMail(config: ObservedSmtpConfig, message: MailMessage, stillEligible?: () => Promise<boolean>, purpose?: string): Promise<SmtpObservation> {
+  if (privateDemoMailDisabled()) return Promise.resolve({ outcome: 'CONFIGURATION', phase: 'CONFIG', channel: true });
+  if (emailAccessSelected() && purpose && immediatePurpose(purpose) && (!stillEligible
+    || !['127.0.0.1', '::1'].includes(config.host) || !accessRecipientAllowed(message.to))) {
+    return Promise.resolve({ outcome: 'SUPPRESSED', phase: 'RECIPIENT', channel: false });
+  }
   return new Promise(resolve => {
     const connection = new SMTPConnection({
       host: config.host,

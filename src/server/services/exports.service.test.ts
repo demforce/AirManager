@@ -1,3 +1,5 @@
+import { billingExportFingerprint } from './billing-export-fingerprint';
+import type { TransactionRowDto } from '@/lib/schemas/transactions';
 import ExcelJS from 'exceljs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Actor } from '@/server/auth/rbac';
@@ -22,7 +24,7 @@ vi.mock('./accounts.service', () => ({ listAccountMovements: vi.fn(), getAccount
 vi.mock('./cash.service', () => ({ listCashMovements: vi.fn(), getCashReport: vi.fn() }));
 vi.mock('./expiries.service', () => ({ listAllExpiries: vi.fn() }));
 vi.mock('./instructor-compensation.service', () => ({ getCompensationSummary: vi.fn() }));
-vi.mock('./transactions.service', () => ({ listTransactions: vi.fn() }));
+vi.mock('./transactions.service', () => ({ listTransactions: vi.fn(), readTransactionExportRows: vi.fn() }));
 // Story 10.2: the PDF adapter is mocked here (unlike `buildWorkbook`, never
 // mocked for the xlsx tests above) — the CONTENTS assertion is on the props
 // passed to `renderReportPdf` (Dev Notes: "asserzioni sui contenuti a
@@ -41,7 +43,7 @@ const { listAccountMovements, getAccountOverview } = await import('./accounts.se
 const { getAirfieldBranding } = await import('./app-settings.service');
 const { renderReportPdf } = await import('@/server/adapters/pdf/document');
 const { getCompensationSummary } = await import('./instructor-compensation.service');
-const { listTransactions } = await import('./transactions.service');
+const { listTransactions, readTransactionExportRows } = await import('./transactions.service');
 const {
   EXPORT_MAX_ROWS,
   PDF_EXPORT_MAX_ROWS,
@@ -55,6 +57,8 @@ const {
   exportExpiriesXlsx,
   exportInstructorCompensationXlsx,
   exportTransactionsXlsx,
+  exportVisibleTransactions,
+  exportFilteredTransactions,
   exportAccountStatementPdf,
   exportCashReportPdf,
   exportFlightsPdf,
@@ -110,6 +114,7 @@ beforeEach(() => {
   getAirfieldBrandingMock.mockResolvedValue(BRANDING);
   getCompensationSummaryMock.mockReset();
   listTransactionsMock.mockReset();
+  vi.mocked(readTransactionExportRows).mockReset();
 });
 
 describe('assertWithinExportCap (story 10.1, AC 4)', () => {
@@ -566,6 +571,73 @@ describe('exportTransactionsXlsx (story 12.9, AC 2 — unified ledger; story Bil
   });
 });
 
+describe('visible transaction page downloads', () => {
+  const deposit: TransactionRowDto = {
+    id: 'a', source: 'ACCOUNT', date: '2026-07-11', personId: 'p', personName: 'Test Pilot', kind: 'TOP_UP', bookType: 'DEPOSIT',
+    description: 'Deposit', amountCents: 3412, method: 'POS', reference: null, reversal: false, reversed: false, actionable: true,
+  };
+  const fee: TransactionRowDto = {
+    ...deposit, id: 'b', source: 'CASH', personName: null, kind: 'Fee', bookType: 'COST', description: 'Service fee', amountCents: -103, method: null,
+  };
+  const items = [deposit, fee];
+  const query = { page: 2, categoryId: 'test', locale: 'en' as const, fingerprint: billingExportFingerprint(items) };
+
+  it('changes its fingerprint for row membership, order and printable values', () => {
+    for (const changed of [[fee], [fee, deposit], [deposit, { ...fee, reversed: true }], [deposit, { ...fee, amountCents: -104 }]]) {
+      expect(billingExportFingerprint(changed)).not.toBe(query.fingerprint);
+    }
+    expect(billingExportFingerprint([{ ...deposit, actionable: false }, fee])).toBe(query.fingerprint);
+  });
+
+  it('reads one authorized page per download and projects both files from those ordered rows', async () => {
+    listTransactionsMock.mockResolvedValue({ page: 2, pageSize: 20, total: 22, items });
+    const file = await exportVisibleTransactions(ACTOR, query, 'xlsx');
+    const sheet = await readSheet(file!.buffer);
+    expect(sheet.rowCount).toBe(3);
+    expect(sheet.getRow(2).getCell(6).value).toBe(34.12);
+    expect(sheet.getRow(3).getCell(7).value).toBe(1.03);
+    expect(sheet.getRow(2).getCell(3).value).toContain('does not affect the result');
+    expect(sheet.getRow(3).getCell(5).value).toBe('Unattributed');
+    await exportVisibleTransactions(ACTOR, query, 'pdf');
+    const pdf = lastPdfProps();
+    expect(pdf.rows).toEqual(items);
+    expect(pdf.columns.map(c => c.header)).toEqual(Array.from({ length: 8 }, (_, i) => sheet.getRow(1).getCell(i + 1).value));
+    expect(pdf.columns[3]!.value(pdf.rows[1]!)).toBe('Fee — Service fee');
+    expect(listTransactionsMock.mock.calls).toEqual(Array(2).fill([ACTOR, { page: 2, pageSize: 20, categoryId: 'test' }]));
+  });
+
+  it('downloads the whole selection in both formats with their respective caps and the same eight columns', async () => {
+    const allRows = Array.from({ length: 43 }, (_, index) => ({ ...deposit, id: String(index), description: `Item ${index}` }));
+    vi.mocked(readTransactionExportRows).mockResolvedValue(allRows);
+    const filters = { from: '2026-07-01', to: '2026-07-31', bookType: 'DEPOSIT' as const, personQuery: 'Pilot' };
+    const query = { ...filters, locale: 'en' as const };
+    const xlsx = await exportFilteredTransactions(ACTOR, query, 'xlsx');
+    const sheet = await readSheet(xlsx.buffer);
+    expect(sheet.rowCount).toBe(44);
+    expect(sheet.getRow(44).getCell(4).value).toContain('Item 42');
+    await exportFilteredTransactions(ACTOR, query, 'pdf');
+    const pdf = lastPdfProps();
+    expect(pdf.rows).toEqual(allRows);
+    expect(pdf.columns.map(column => column.header)).toEqual(Array.from({ length: 8 }, (_, i) => sheet.getRow(1).getCell(i + 1).value));
+    expect(vi.mocked(readTransactionExportRows).mock.calls).toEqual([[ACTOR, filters, EXPORT_MAX_ROWS], [ACTOR, filters, PDF_EXPORT_MAX_ROWS]]);
+  });
+
+  it.each(['pdf', 'xlsx'] as const)('refuses an oversized %s selection before rendering', async (format) => {
+    vi.mocked(readTransactionExportRows).mockResolvedValue(null);
+    await expect(exportFilteredTransactions(ACTOR, { locale: 'it' }, format)).rejects.toMatchObject({ code: 'EXPORT_TOO_LARGE' });
+    expect(getAirfieldBrandingMock).not.toHaveBeenCalled();
+    expect(renderReportPdfMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a changed visible page before building any document', async () => {
+    listTransactionsMock.mockResolvedValue({ page: 2, pageSize: 20, total: 22, items: [fee, deposit] });
+    expect(await exportVisibleTransactions(ACTOR, query, 'pdf')).toBeNull();
+    expect(await exportVisibleTransactions(ACTOR, query, 'xlsx')).toBeNull();
+    expect(renderReportPdfMock).not.toHaveBeenCalled();
+    expect(getAirfieldBrandingMock).not.toHaveBeenCalled();
+  });
+});
+
 // =============================================================================
 // PDF exports (story 10.2) — content assertions run against the PROPS passed
 // to the mocked `renderReportPdf` (Dev Notes: "asserzioni sui contenuti a
@@ -862,7 +934,7 @@ describe('exportFlightsPdf (story 10.2, AC 2/3/4; story 11.3, AC 3/4 — compact
     const timesColumn = props.columns.find((c) => c.header === 'Orari')!;
     expect(timesColumn.value(row1)).toBe('11:00 – 12:00'); // 09:00Z–10:00Z -> CEST +2 (spaced dash, AC 3: wrap point)
     expect(timesColumn.value(row2)).toBe('');
-    const movementsColumn = props.columns.find((c) => c.header === 'Decolli/Atterraggi')!;
+    const movementsColumn = props.columns.find((c) => c.header === 'Decolli / Atterraggi')!;
     expect(movementsColumn.value(row1)).toBe('1 / 2');
     expect(movementsColumn.value(row2)).toBe('1 / 1');
     const picColumn = props.columns.find((c) => c.header === 'PIC')!;

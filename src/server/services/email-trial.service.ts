@@ -1,5 +1,10 @@
+import { accessIntentDue } from './due-access-intent';
+import { credentialTokenHash, pendingFirstStageLogin } from '@/server/auth/staged-enrollment';
+import { readResendAccessConfig, resendAccessSelected } from '@/lib/resend-access.mjs';
+import { assertDemoOperator } from '@/server/db/demo-operator-identity';
+import { accessRecipientAllowed, emailAccessSelected, immediatePurpose } from '@/server/auth/email-access-mode';
 import { accountMailboxUncontested, lockMailboxWrites } from './account-mailbox';
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import type { Prisma, User } from '@/generated/prisma/client';
 import { env } from '@/lib/env';
@@ -8,7 +13,7 @@ import { acceptableAdminPassword } from '@/server/auth/admin-password-policy';
 import { adminPasswordSchema } from '@/lib/schemas/auth-tokens';
 import { singleMailbox } from '@/lib/schemas/email-trial';
 import { prisma } from '@/server/db/prisma';
-import { credentialEligible, emailTrialEnabled } from '@/server/auth/email-trial-policy';
+import { accessLinksEnabled, credentialEligible, emailTrialEnabled } from '@/server/auth/email-trial-policy';
 import { databaseNow, enqueueCredential, lockMailAccount, revokeAccountCredentials } from './credential-mail.service';
 
 import { lockLoginRequests } from './access-security';
@@ -60,25 +65,28 @@ export async function reserveRequest(tx: Prisma.TransactionClient, step: 'reques
 }
 
 /** Accepts a single syntactically valid mailbox. Every public outcome gets the same acknowledgement. */
-export async function requestEmailLogin(rawEmail: string, origin: string): Promise<void> {
+export async function requestEmailLogin(rawEmail: string, origin: string): Promise<string | undefined> {
   const parsed = singleMailbox.safeParse(rawEmail);
-  if (!emailTrialEnabled() || !parsed.success) return;
+  if (!accessLinksEnabled() || !parsed.success) return;
   const email = parsed.data;
   try {
-    await prisma.$transaction(async tx => {
+    return await prisma.$transaction(async tx => {
+      if (resendAccessSelected()) await assertDemoOperator(tx, 'airmanager_email_stage');
       // Independent of password, invitation and operational mail budgets.
       const now = await reserveRequest(tx, 'request', email, origin);
-      if (!now) return;
+      if (!now || ((emailAccessSelected() || resendAccessSelected()) && !accessRecipientAllowed(email))) return;
       const since = (minutes: number) => new Date(+now - minutes * MINUTE);
       const account = await tx.user.findUnique({ where: { email }, select: { id: true, emailVerification: { select: { addressChangedAt: true } } } });
       if (!account) return;
       const login = { purpose: 'LOGIN_LINK' as const };
       if (await tx.credentialMail.count({ where: { ...login, createdAt: { gt: since(20) } } }) >= 10) return;
       const forAccount = { ...login, userId: account.id };
-      if (await tx.credentialMail.findFirst({ where: { ...forAccount, expiresAt: { gt: now },
-        ...(account.emailVerification?.addressChangedAt && { createdAt: { gte: account.emailVerification.addressChangedAt } }), OR: [{ reason: null }, { reason: { not: 'LOGIN_PAUSED' } }] }, select: { id: true } })
-        || await tx.credentialMail.count({ where: { ...forAccount, createdAt: { gt: since(60) } } }) >= 3) return;
-      await enqueueCredential(tx, account.id, 'LOGIN_LINK', undefined, email);
+      const live = await tx.credentialMail.findFirst({ where: { ...forAccount, expiresAt: { gt: now },
+        ...(account.emailVerification?.addressChangedAt && { createdAt: { gte: account.emailVerification.addressChangedAt } }), OR: [{ reason: null }, { reason: { not: 'LOGIN_PAUSED' } }] }, select: { id: true, state: true, nextAt: true, revokedAt: true, expiresAt: true, attemptId: true } });
+      if (live) return resendAccessSelected() && await accessIntentDue(tx, live, now) ? live.id : undefined;
+      if (await tx.credentialMail.count({ where: { ...forAccount, createdAt: { gt: since(60) } } }) >= 3) return;
+      const intent = await enqueueCredential(tx, account.id, 'LOGIN_LINK', undefined, email);
+      return intent?.id;
     });
   } catch {
     console.error('email-trial: login request unavailable');
@@ -88,15 +96,19 @@ export async function requestEmailLogin(rawEmail: string, origin: string): Promi
 type TrialIdentity = Pick<User, 'id' | 'email' | 'roles' | 'personId' | 'tokenVersion'>;
 type TrialPurpose = 'VERIFY_EMAIL' | 'LOGIN_LINK' | 'REACTIVATE_ACCOUNT';
 
+type FirstLoginPassword = { password: unknown; confirmation: unknown };
+
 export function consumeTrialLink(purpose: 'VERIFY_EMAIL', raw: unknown, newPassword?: unknown, origin?: string): Promise<TrialIdentity | 'passwordRequired' | null>;
-export function consumeTrialLink(purpose: 'LOGIN_LINK' | 'REACTIVATE_ACCOUNT', raw: unknown, loginEmail?: unknown, origin?: string): Promise<TrialIdentity | null>;
-export async function consumeTrialLink(purpose: TrialPurpose, raw: unknown, proof?: unknown, origin = 'direct') {
-  if (!emailTrialEnabled() || typeof raw !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(raw)) return null;
+export function consumeTrialLink(purpose: 'LOGIN_LINK', raw: unknown, loginEmail?: unknown, origin?: string, firstPassword?: FirstLoginPassword): Promise<TrialIdentity | null>;
+export function consumeTrialLink(purpose: 'REACTIVATE_ACCOUNT', raw: unknown, loginEmail?: unknown, origin?: string): Promise<TrialIdentity | null>;
+export async function consumeTrialLink(purpose: TrialPurpose, raw: unknown, proof?: unknown, origin = 'direct', firstPassword?: FirstLoginPassword) {
+  if (!(immediatePurpose(purpose) ? accessLinksEnabled() : emailTrialEnabled()) || typeof raw !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(raw)) return null;
   const mailbox = singleMailbox.safeParse(purpose === 'LOGIN_LINK' ? proof : undefined);
   if (purpose === 'LOGIN_LINK' && !mailbox.success) return null;
-  const tokenHash = createHash('sha256').update(raw).digest('hex');
+  const tokenHash = credentialTokenHash(raw, purpose, readResendAccessConfig()?.origin);
 
   async function reserveConfirmation(tx: Prisma.TransactionClient) {
+    if (resendAccessSelected()) await assertDemoOperator(tx, 'airmanager_email_stage');
     const token = await tx.authToken.findUnique({ where: { tokenHash }, select: {
       id: true, userId: true, type: true, usedAt: true, expiresAt: true,
     } });
@@ -105,43 +117,51 @@ export async function consumeTrialLink(purpose: TrialPurpose, raw: unknown, proo
   }
 
   try {
-    // Only hash a conforming password for a live, rate-limited admin invitation.
+    // Only hash a conforming password for a live, rate-limited admin setup.
     // Release the reservation transaction before Argon2; check the role and claim again at commit.
-    const password = purpose === 'VERIFY_EMAIL' ? adminPasswordSchema.safeParse(proof) : null;
+    if (firstPassword && (purpose !== 'LOGIN_LINK' || firstPassword.password !== firstPassword.confirmation)) return null;
+    const password = purpose === 'VERIFY_EMAIL' ? adminPasswordSchema.safeParse(proof) :
+      firstPassword ? adminPasswordSchema.safeParse(firstPassword.password) : null;
+    if (firstPassword && !password?.success) return null;
     let prepared;
     if (password?.success) {
       const token = await prisma.$transaction(async tx => {
         const reserved = await reserveConfirmation(tx);
         if (!reserved) return null;
-        const admin = await tx.user.findFirst({ where: { id: reserved.userId, isActive: true, roles: { has: 'ADMIN' } }, select: { email: true } });
+        const admin = await tx.user.findFirst({ where: { id: reserved.userId, isActive: true, roles: { has: 'ADMIN' } },
+          include: { emailVerification: true } });
+        if (firstPassword && (!admin || mailbox.data !== admin.email || !pendingFirstStageLogin(admin, readResendAccessConfig()?.to))) return null;
         if (!admin) return null;
         return acceptableAdminPassword(password.data, admin.email) ? reserved : 'passwordBlocked' as const;
       });
-      if (token === 'passwordBlocked') return 'passwordRequired' as const;
+      if (token === 'passwordBlocked') return firstPassword ? null : 'passwordRequired' as const;
       if (!token) return null;
       prepared = { token, passwordHash: await hashPassword(password.data) };
     }
-    const adminInvite = prepared;
+    const adminSetup = prepared;
     return await prisma.$transaction(async tx => {
-      const token = adminInvite?.token ?? await reserveConfirmation(tx);
+      const token = adminSetup?.token ?? await reserveConfirmation(tx);
       if (!token) return null;
       if (purpose === 'REACTIVATE_ACCOUNT') await lockMailboxWrites(tx);
       await lockMailAccount(tx, token.userId);
       const user = await tx.user.findUnique({ where: { id: token.userId }, select: {
-        id: true, email: true, isActive: true, roles: true, tokenVersion: true, personId: true, emailVerification: true,
+        id: true, email: true, isActive: true, roles: true, tokenVersion: true, personId: true, passwordHash: true, adminPasswordVersion: true, emailVerification: true,
       } });
-      if (!user || !credentialEligible(user, purpose) || !await accountMailboxUncontested(tx, user.id, user.email) || (purpose === 'LOGIN_LINK' && mailbox.data !== user.email)) return null;
+      const firstLogin = purpose === 'LOGIN_LINK' && firstPassword !== undefined;
+      if (!user || (emailAccessSelected() && immediatePurpose(purpose) && !accessRecipientAllowed(user.email))
+        || !(firstLogin ? adminSetup && pendingFirstStageLogin(user, readResendAccessConfig()?.to) : credentialEligible(user, purpose))
+        || !await accountMailboxUncontested(tx, user.id, user.email) || (purpose === 'LOGIN_LINK' && mailbox.data !== user.email)) return null;
       const now = await databaseNow(tx);
       if (purpose === 'VERIFY_EMAIL') {
-        if (user.roles.includes('ADMIN') && !adminInvite) return 'passwordRequired' as const;
+        if (user.roles.includes('ADMIN') && !adminSetup) return 'passwordRequired' as const;
         if (!user.roles.includes('ADMIN') && proof !== undefined) return null;
       }
       const claim = await tx.authToken.updateMany({
         where: { id: token.id, type: purpose, usedAt: null, expiresAt: { gt: now } }, data: { usedAt: now },
       });
       if (claim.count !== 1) return null;
-      if (purpose === 'VERIFY_EMAIL') {
-        if (adminInvite) await tx.user.update({ where: { id: user.id }, data: { passwordHash: adminInvite.passwordHash } });
+      if (purpose === 'VERIFY_EMAIL' || firstLogin) {
+        if (adminSetup) await tx.user.update({ where: { id: user.id }, data: { passwordHash: adminSetup.passwordHash } });
         await tx.$executeRaw`UPDATE "EmailVerification"
           SET "verifiedAt" = ${now}, "expiryStartCycle" = nextval('"Expiry_notificationCycle_seq"')
           WHERE "userId" = ${user.id}`;

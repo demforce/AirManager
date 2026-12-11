@@ -1,10 +1,13 @@
+import { checkStagedEnrollment, firstStageAdminId, stageEnrollment, stageEnrollmentSelect, stagedAccount } from '@/server/auth/staged-enrollment';
+import { attemptIssuedAccessMail, type DispatchIssuedMail } from './immediate-access-mail';
 import type { Prisma } from '@/generated/prisma/client';
 import type { ExpiryScope, Role } from '@/generated/prisma/enums';
 import { paginate, paginationOffset, type PaginatedResult } from '@/lib/api/pagination';
 import { parseDateOnlyUtc } from '@/lib/date-only';
 import type { CreatePersonInput, ListPeopleQuery, UpdatePersonCompositeInput } from '@/lib/schemas/people';
 import { authorize, hasPermission, type Actor } from '@/server/auth/rbac';
-import { credentialEligible, emailTrialEnabled, verifiedTrialAddress } from '@/server/auth/email-trial-policy';
+import { canResendVerificationInvite } from '@/server/auth/email-access-mode';
+import { accessLinksEnabled, emailTrialEnabled, verifiedTrialAddress } from '@/server/auth/email-trial-policy';
 import { assertContactAvailable, lockMailboxWrites } from './account-mailbox';
 import { prisma } from '@/server/db/prisma';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from './errors';
@@ -88,11 +91,15 @@ const PERSON_DETAIL_SELECT = {
   instructorProfile: { select: { deactivatedAt: true } },
 } as const;
 
-const accountAddressSelect = () => emailTrialEnabled()
-  ? { user: { select: { email: true } } } as const : {};
+const accountAddressSelect = () => emailTrialEnabled() || checkStagedEnrollment()
+  ? { user: { select: { id: true, email: true, ...stageEnrollmentSelect() } } } as const : {};
+
+function accountOwnsAddress(user: SelectedPerson['user']) {
+  return Boolean(user && (emailTrialEnabled() || stagedAccount(user)));
+}
 
 type SelectedPerson = {
-  user?: { email: string } | null;
+  user?: { id?: string; email: string; credentialMail?: { id: string }[] } | null;
   id: string;
   firstName: string;
   lastName: string;
@@ -122,7 +129,7 @@ function toListItem(person: SelectedPerson): PersonListItem {
     id: person.id,
     firstName: person.firstName,
     lastName: person.lastName,
-    email: person.user?.email ?? person.email,
+    email: person.user && accountOwnsAddress(person.user) ? person.user.email : person.email,
     phone: person.phone,
     address: person.address,
     archivedAt: person.archivedAt,
@@ -138,7 +145,7 @@ function toListItem(person: SelectedPerson): PersonListItem {
 function toPersonDetail(person: SelectedPersonDetail): PersonDetail {
   return {
     ...toListItem(person),
-    ...(person.user && { emailReadOnly: true }),
+    ...(accountOwnsAddress(person.user) && { emailReadOnly: true }),
     pilotProfile: person.pilotProfile
       ? { licenseNumber: person.pilotProfile.licenseNumber, licenseType: person.pilotProfile.licenseType, deactivatedAt: person.pilotProfile.deactivatedAt }
       : null,
@@ -211,6 +218,9 @@ export async function listPeople(actor: Actor, query: ListPeopleQuery): Promise<
             { user: null },
             { email: { contains: word, mode: 'insensitive' } },
           ] },
+        ] : checkStagedEnrollment() ? [
+          { user: { email: { contains: word, mode: 'insensitive' }, OR: [{ id: firstStageAdminId }, { credentialMail: { some: stageEnrollment } }] } },
+          { AND: [{ OR: [{ user: null }, { user: { id: { not: firstStageAdminId }, credentialMail: { none: stageEnrollment } } }] }, { email: { contains: word, mode: 'insensitive' } }] },
         ] : [{ email: { contains: word, mode: 'insensitive' } }]),
       ],
     });
@@ -251,6 +261,7 @@ export type PilotUserInfo = {
   passwordSet: boolean;
   emailVerified?: boolean;
   canResendVerificationInvite?: boolean;
+  stagedAccess?: boolean;
 } | null;
 
 export type PilotsPageItem = PersonListItem & {
@@ -296,7 +307,7 @@ export async function listPilotsPageData(actor: Actor, query: ListPeopleQuery): 
     ids.length > 0
       ? prisma.user.findMany({
           where: { personId: { in: ids } },
-          select: { id: true, personId: true, email: true, roles: true, isActive: true, passwordHash: true, emailVerification: { select: { email: true, verifiedAt: true } } },
+          select: { id: true, personId: true, email: true, roles: true, isActive: true, passwordHash: true, ...stageEnrollmentSelect(), emailVerification: { select: { email: true, verifiedAt: true } } },
         })
       : [],
     prisma.person.count({ where: { archivedAt: null } }),
@@ -320,7 +331,7 @@ export async function listPilotsPageData(actor: Actor, query: ListPeopleQuery): 
       ...item,
       balanceCents: balanceByPersonId.get(item.id) ?? 0,
       lastFlightDate: lastFlightDate ? toDateOnlyString(lastFlightDate) : null,
-      user: user ? { id: user.id, email: user.email, roles: user.roles, isActive: user.isActive, passwordSet: user.passwordHash !== null, ...(user.emailVerification && { emailVerified: verifiedTrialAddress(user) }), ...(emailTrialEnabled() && { canResendVerificationInvite: credentialEligible(user, 'VERIFY_EMAIL') }) } : null,
+      user: user ? { id: user.id, email: user.email, roles: user.roles, isActive: user.isActive, passwordSet: user.passwordHash !== null, ...(stagedAccount(user) && { stagedAccess: true }), ...(user.emailVerification && { emailVerified: verifiedTrialAddress(user) }), ...(accessLinksEnabled() && { canResendVerificationInvite: canResendVerificationInvite(user) }) } : null,
     };
   });
 
@@ -364,9 +375,9 @@ export async function getPerson(actor: Actor, id: string): Promise<PersonDetail>
 export async function getPersonUser(personId: string): Promise<PilotUserInfo> {
   const user = await prisma.user.findUnique({
     where: { personId },
-    select: { id: true, email: true, roles: true, isActive: true, passwordHash: true, emailVerification: { select: { email: true, verifiedAt: true } } },
+    select: { id: true, email: true, roles: true, isActive: true, passwordHash: true, ...stageEnrollmentSelect(), emailVerification: { select: { email: true, verifiedAt: true } } },
   });
-  return user ? { id: user.id, email: user.email, roles: user.roles, isActive: user.isActive, passwordSet: user.passwordHash !== null, ...(user.emailVerification && { emailVerified: verifiedTrialAddress(user) }), ...(emailTrialEnabled() && { canResendVerificationInvite: credentialEligible(user, 'VERIFY_EMAIL') }) } : null;
+  return user ? { id: user.id, email: user.email, roles: user.roles, isActive: user.isActive, passwordSet: user.passwordHash !== null, ...(stagedAccount(user) && { stagedAccess: true }), ...(user.emailVerification && { emailVerified: verifiedTrialAddress(user) }), ...(accessLinksEnabled() && { canResendVerificationInvite: canResendVerificationInvite(user) }) } : null;
 }
 
 /**
@@ -462,7 +473,7 @@ async function assertExpiryTypesValidForComposite(
  * inconsistency no longer exists: there is nothing left to compare
  * `expiresAt` against.
  */
-export async function createPerson(actor: Actor, input: CreatePersonInput): Promise<PersonListItem> {
+export async function createPerson(actor: Actor, input: CreatePersonInput, dispatch: DispatchIssuedMail = attemptIssuedAccessMail): Promise<PersonListItem> {
   authorize(actor, 'people.manage');
   if (input.access) {
     // Review 14.9 F5: since 14.9, `people.manage` is ADMIN-only, and ADMIN
@@ -480,7 +491,7 @@ export async function createPerson(actor: Actor, input: CreatePersonInput): Prom
     throw studentProfileExclusiveError();
   }
 
-  const accountEmail = emailTrialEnabled() ? input.access?.email : undefined;
+  const accountEmail = accessLinksEnabled() ? input.access?.email : undefined;
   if (accountEmail && input.email && input.email !== accountEmail) {
     throw new ConflictError('An enrolled account has one registered email.');
   }
@@ -497,10 +508,10 @@ export async function createPerson(actor: Actor, input: CreatePersonInput): Prom
     await assertExpiryTypesValidForComposite(input.expiries, input.profiles);
   }
 
-  const { person } = await prisma.$transaction(async (tx) => {
-    if (emailTrialEnabled() && (contactEmail || input.access)) {
+  const { person, inviteId } = await prisma.$transaction(async (tx) => {
+    if ((accessLinksEnabled() || checkStagedEnrollment()) && (contactEmail || input.access)) {
       await lockMailboxWrites(tx);
-      if (contactEmail) await assertContactAvailable(tx, contactEmail, null);
+      if (contactEmail) await assertContactAvailable(tx, contactEmail, null, !emailTrialEnabled());
     }
     const person = await createPersonCore(tx, { ...input, email: contactEmail });
 
@@ -527,13 +538,15 @@ export async function createPerson(actor: Actor, input: CreatePersonInput): Prom
       }
     }
 
+    let inviteId: string | undefined;
     if (input.access) {
       // The composite access form uses the standalone account's default locale.
-      await createUserCore(tx, { email: input.access.email, roles: input.access.roles, locale: 'it', personId: person.id, ...(input.access.verificationInvite && { verificationInvite: true }) });
+      const account = await createUserCore(tx, { email: input.access.email, roles: input.access.roles, locale: 'it', personId: person.id, ...(input.access.verificationInvite && { verificationInvite: true }) });
+      inviteId = account.inviteId;
     }
-
-    return { person };
+    return { person, inviteId };
   });
+  await dispatch(inviteId);
 
   return {
     ...toListItem(person),
@@ -651,7 +664,7 @@ export async function updatePerson(actor: Actor, id: string, patch: UpdatePerson
   }
 
   return prisma.$transaction(async (tx) => {
-    if (emailTrialEnabled() && patch.email !== undefined) await lockMailboxWrites(tx);
+    if ((emailTrialEnabled() || checkStagedEnrollment()) && patch.email !== undefined) await lockMailboxWrites(tx);
     const [locked] = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
       SELECT "id", "archivedAt" FROM "Person" WHERE "id" = ${id} FOR NO KEY UPDATE`;
     if (!locked) {
@@ -659,12 +672,12 @@ export async function updatePerson(actor: Actor, id: string, patch: UpdatePerson
     }
 
     let contactEmail = patch.email;
-    if (emailTrialEnabled() && contactEmail !== undefined) {
-      const linked = await tx.user.findUnique({ where: { personId: id }, select: { email: true } });
-      if (linked) {
+    if ((emailTrialEnabled() || checkStagedEnrollment()) && contactEmail !== undefined) {
+      const linked = await tx.user.findUnique({ where: { personId: id }, select: { id: true, email: true, ...stageEnrollmentSelect() } });
+      if (linked && accountOwnsAddress(linked)) {
         if (contactEmail !== linked.email) throw new ConflictError('The registered account email cannot be edited here.');
         contactEmail = undefined; // An unchanged API field is a no-op, never a historical write.
-      } else if (contactEmail) await assertContactAvailable(tx, contactEmail, id);
+      } else if (contactEmail) await assertContactAvailable(tx, contactEmail, id, !emailTrialEnabled());
     }
 
     const profiles = patch.profiles ?? {};

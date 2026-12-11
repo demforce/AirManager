@@ -29,6 +29,7 @@ export type SmtpCardLabels = {
 };
 
 export type SmtpCardProps = {
+  probeMode: 'smtp' | 'disabled' | 'manual';
   value: SmtpValue;
   onChange: (patch: Partial<SmtpValue>) => void;
   errors: Partial<Record<keyof SmtpValue, string>>;
@@ -48,18 +49,47 @@ const SECURITY_VALUES: readonly SmtpSecurity[] = ['NONE', 'STARTTLS', 'SSL_TLS']
  * the SAVED contact email, so it is disabled — with the reason next to it —
  * while either has unsaved changes. It never touches the draft.
  */
-export function SmtpCard({ value, onChange, errors, testEmailBlocked, labels }: SmtpCardProps) {
+export function SmtpCard({ value, onChange, errors, testEmailBlocked, labels, probeMode }: SmtpCardProps) {
   const [testSending, setTestSending] = useState(false);
   const [testFeedback, setTestFeedback] = useState<string | null>(null);
   const hintId = useId();
   const t = useTranslations('CredentialMail');
   const [refresh, setRefresh] = useState(0);
+  const preview = useTranslations('SettingsPage.smtp.previewTest');
+  const hint = probeMode === 'manual' ? preview('destination') : probeMode === 'disabled' ? preview('disabled')
+    : testEmailBlocked ? labels.testEmailNeedsSave : null;
+  const blocked = probeMode === 'disabled' || (probeMode === 'smtp' && testEmailBlocked);
 
   async function sendTestEmail(): Promise<void> {
+    let headers: HeadersInit | undefined;
+    if (probeMode === 'manual') {
+      try {
+        headers = { 'Idempotency-Key': globalThis.crypto.randomUUID() };
+      } catch {
+        setTestFeedback(preview('unavailable'));
+        return;
+      }
+    }
     setTestSending(true);
     setTestFeedback(null);
 
-    const response = await fetch('/api/v1/settings/smtp/test-email', { method: 'POST' }).catch(() => null);
+    const response = await fetch('/api/v1/settings/smtp/test-email', {
+      method: 'POST',
+      headers,
+    }).catch(() => null);
+    if (probeMode === 'manual') {
+      let feedback = preview('UNCERTAIN');
+      if (response?.status === 429) feedback = preview('limited');
+      else if (response && [401, 403, 422].includes(response.status)) feedback = preview('unavailable');
+      else if (response?.ok) {
+        const result = await response.json().catch(() => null);
+        if (result?.outcome === 'ACCEPTED' || result?.outcome === 'REJECTED') feedback = preview(result.outcome);
+      }
+      setTestFeedback(feedback);
+      setTestSending(false);
+      return;
+    }
+
     setTestSending(false);
     setRefresh(value => value + 1);
 
@@ -88,8 +118,8 @@ export function SmtpCard({ value, onChange, errors, testEmailBlocked, labels }: 
         <button
           type="button"
           className="btn"
-          disabled={testSending || testEmailBlocked}
-          aria-describedby={testEmailBlocked ? hintId : undefined}
+          disabled={testSending || blocked}
+          aria-describedby={hint ? hintId : undefined}
           onClick={() => void sendTestEmail()}
           data-testid="smtp-test-email-button"
         >
@@ -97,13 +127,13 @@ export function SmtpCard({ value, onChange, errors, testEmailBlocked, labels }: 
         </button>
       </div>
       <div style={{ padding: '18px 20px' }}>
-        {testEmailBlocked ? (
+        {hint ? (
           <p id={hintId} className="fld-hint" data-testid="smtp-test-email-hint" style={{ marginBottom: 12 }}>
-            {labels.testEmailNeedsSave}
+            {hint}
           </p>
         ) : null}
         {testFeedback ? (
-          <p role="status" data-testid="smtp-test-email-feedback" style={{ marginBottom: 12, fontSize: 12.5, color: (testFeedback === t('ACCEPTED') || testFeedback === labels.testEmailSent) ? 'var(--ok)' : 'var(--bad)' }}>
+          <p role="status" data-testid="smtp-test-email-feedback" style={{ marginBottom: 12, fontSize: 12.5, color: (testFeedback === preview('ACCEPTED') || testFeedback === t('ACCEPTED') || testFeedback === labels.testEmailSent) ? 'var(--ok)' : 'var(--bad)' }}>
             {testFeedback}
           </p>
         ) : null}

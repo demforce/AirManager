@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import ExcelJS from 'exceljs';
 import { expect, test } from '@playwright/test';
@@ -292,7 +293,7 @@ test.describe('Excel exports (Story 10.1, FR-39)', () => {
   });
 });
 
-test('Transazioni (Excel) exports the visible ledger with inclusive and open-ended date filters', async ({ page }) => {
+test('Transazioni (Excel) exports the filtered ledger with inclusive and open-ended date filters', async ({ page }) => {
   await loginExpectingDashboard(page, ADMIN_EMAIL);
   const category = `Export ${uniqueSuffix()}`;
   const created = await page.request.post('/api/v1/cash-categories', { data: { name: category } });
@@ -336,4 +337,42 @@ test('Transazioni (Excel) exports the visible ledger with inclusive and open-end
       Array.from({ length: 8 }, (_, col) => sheet.getRow(index + 2).getCell(col + 1).value));
     expect(actual, query.toString()).toEqual(expected);
   }
+});
+
+test('Billing PDF and Excel include the entire applied period when downloaded from page two', async ({ page }) => {
+  await loginExpectingDashboard(page, ADMIN_EMAIL);
+  const category = await page.request.post('/api/v1/cash-categories', { data: { name: `Periodo ${uniqueSuffix()}` } });
+  expect(category.status()).toBe(201);
+  const { id: categoryId } = await category.json() as { id: string };
+  for (let day = 1; day <= 26; day++) {
+    const number = String(day).padStart(2, '0');
+    const movement = await page.request.post('/api/v1/cash-movements', { data: {
+      categoryId, effectiveDate: `1998-06-${number}`, description: `RIGA${number}`,
+      amountCents: day === 8 ? -day : day, paymentMethod: 'CASH',
+    } });
+    expect(movement.status()).toBe(201);
+  }
+
+  const filters = new URLSearchParams({ categoryId, dateFrom: '1998-06-02', dateTo: '1998-06-25', bookType: 'REVENUE', page: '2' });
+  await page.goto(`/it/dashboard/billing?${filters}`);
+  await expect(page.getByTestId('billing-pagination-status')).toContainText('2 / 2');
+  await expect(page.getByTestId('transaction-row')).toHaveCount(3);
+
+  async function download(format: 'pdf' | 'xls') {
+    await page.getByTestId('export-menu-trigger').click();
+    const [file] = await Promise.all([page.waitForEvent('download'), page.getByTestId(`export-menu-${format}`).click()]);
+    expect(await file.failure()).toBeNull();
+    return readFile((await file.path())!);
+  }
+
+  const pdf = await download('pdf');
+  const workbook = await loadWorkbook(await download('xls'));
+  const extracted = execFileSync('pdftotext', ['-layout', '-', '-'], { input: pdf, encoding: 'utf8' });
+  const sheet = workbook.worksheets[0]!;
+  const excelRows = Array.from({ length: sheet.rowCount - 1 }, (_, i) => sheet.getRow(i + 2).getCell(4).text.match(/RIGA\d{2}/)?.[0]);
+  const expected = Array.from({ length: 24 }, (_, i) => 25 - i)
+    .filter(day => day !== 8).map(day => `RIGA${String(day).padStart(2, '0')}`);
+
+  expect.soft(extracted.match(/RIGA\d{2}/g)).toEqual(expected);
+  expect(excelRows).toEqual(expected);
 });

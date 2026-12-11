@@ -31,6 +31,7 @@ import { useToast } from '@/components/ui/toast';
 import { Link, useRouter } from '@/i18n/navigation';
 import type { AppLocale } from '@/i18n/routing';
 import { parseApiError } from '@/lib/api-field-errors';
+import { useTransactionErrorMessage } from '@/lib/use-transaction-error';
 import { accountMovementSheetSub, accountMovementSubLine } from '@/lib/mobile-self';
 import { formatCents, formatSignedCents, parseCents } from '@/lib/money';
 import type { AccountMovementTypeDto } from '@/lib/schemas/accounts';
@@ -850,6 +851,7 @@ function TopUpForm({
   onSuccess: () => void;
 }) {
   const { submitIdempotently, submissionError } = useIdempotentSubmission();
+  const transactionErrorMessage = useTransactionErrorMessage();
   const [formError, setFormError] = useState<string | null>(null);
 
   const {
@@ -879,8 +881,7 @@ function TopUpForm({
     }
 
     if (!response.ok) {
-      const { code } = await parseApiError(response);
-      setFormError(code === 'EFFECTIVE_DATE_IN_FUTURE' ? labels.futureDateError : labels.genericError);
+      setFormError(await transactionErrorMessage(response, labels));
       return;
     }
 

@@ -52,6 +52,31 @@ async function createPilotPerson(page: Page, person: { firstName: string; lastNa
 }
 
 test.describe('Prepaid account and top-ups (Story 3.1)', () => {
+  test('the mobile pilot form identifies an unavailable top-up category and keeps the entry editable', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const person = uniquePerson('Ricarica');
+    const personId = await createPilotPerson(page, person);
+    await page.goto(`/it/dashboard/pilots?q=${encodeURIComponent(person.lastName)}`);
+    await page.getByTestId(`mobile-pilot-row-${personId}`).click();
+    await page.getByTestId('pilot-topup-mobile').click();
+
+    // The system category is shared by other specs. Exercise the browser's
+    // handling of the real service contract without deactivating it globally.
+    await page.route(`**/api/v1/people/${personId}/account/top-ups`, route => route.fulfill({
+      status: 409, json: { error: { code: 'TOP_UP_CATEGORY_UNAVAILABLE' } },
+    }), { times: 1 });
+    const form = page.getByTestId('topup-form');
+    await form.getByLabel('Importo (€)').fill('1000');
+    await form.getByLabel('Metodo di pagamento').selectOption('BANK_TRANSFER');
+    await page.getByTestId('topup-submit').click();
+    await expect(form.getByRole('alert')).toContainText('Ricarica non registrata.');
+    await expect(form.getByRole('alert')).toContainText('Impostazioni → Categorie di cassa');
+    await expect(form.getByLabel('Importo (€)')).toHaveValue('1000');
+    await expect(form.getByLabel('Importo (€)')).toBeEditable();
+    await expect(page.getByTestId('topup-submit')).toBeEnabled();
+  });
+
   test('activating a pilot profile creates the account: the scheda shows saldo 0,00 € (AC 1)', async ({ page }) => {
     await loginExpectingDashboard(page, ADMIN_EMAIL);
     const person = uniquePerson('Elena');

@@ -4,6 +4,7 @@ import { hasPermission } from '@/server/auth/rbac';
 import { getSessionActor } from '@/server/auth/session';
 import { getSettingsSnapshot } from '@/server/services/settings.service';
 import type { RatingsCardLabels } from './ratings-card';
+import { mailProbeMode } from '@/server/services/preview-mail-probe';
 import { SettingsConsole } from './settings-console';
 
 type PageProps = {
@@ -103,6 +104,7 @@ export default async function SettingsPage({ params }: PageProps) {
   }
 
   const snapshot = await getSettingsSnapshot(actor);
+  const probeMode = mailProbeMode();
 
   const t = await getTranslations('SettingsPage');
 
@@ -117,6 +119,7 @@ export default async function SettingsPage({ params }: PageProps) {
 
       <SettingsConsole
         snapshot={snapshot}
+        probeMode={probeMode}
         labels={{
           save: t('save'),
           saved: t('saved'),
@@ -165,7 +168,7 @@ export default async function SettingsPage({ params }: PageProps) {
             nameLabel: t('club.form.nameLabel'),
             icao: t('club.icao'),
             contactEmail: t('club.contactEmail'),
-            contactEmailHint: t('club.contactEmailHint'),
+            contactEmailHint: probeMode === 'smtp' ? t('club.contactEmailHint') : t('smtp.previewTest.clubContact'),
             metarStation: t('club.metarStation'),
             metarStationHint: t('club.metarStationHint'),
           },

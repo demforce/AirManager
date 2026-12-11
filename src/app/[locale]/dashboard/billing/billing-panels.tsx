@@ -28,7 +28,7 @@ import type { AppLocale } from '@/i18n/routing';
 import { formatCents } from '@/lib/money';
 import { formatMonthYear } from '@/lib/time';
 import { BillingPanelsMobile, type BillingPanelsMobileLabels } from './billing-panels-mobile';
-import { useBillingLive } from './billing-live';
+import { BillingLedgerLink, useBillingLive } from './billing-live';
 
 export type BillingPanelsLabels = {
   result: { title: string; revenue: string; cost: string; net: string };
@@ -130,7 +130,7 @@ export function BillingPanels({ moneyLocale, locale, unattributedHref, labels, m
             <TotalRow label={labels.treasury.available} value={formatCents(treasury.availableCents, moneyLocale)} testId="billing-panel-available" tone={treasury.availableCents >= 0 ? 'ok' : 'bad'} />
             {/* Review F1: gated on COUNT, not the summed amount — two unattributed rows of opposite sign sum to 0 but the secchiello is still non-empty (spec §8: never hidden while non-empty). */}
             {treasury.unattributedCount > 0 ? (
-              <Link
+              <BillingLedgerLink
                 href={unattributedHref}
                 locale={locale as AppLocale}
                 data-testid="billing-panel-unattributed-link"
@@ -141,7 +141,7 @@ export function BillingPanels({ moneyLocale, locale, unattributedHref, labels, m
                 <span className="mono num" data-testid="billing-panel-unattributed">
                   {formatCents(treasury.unattributedCents, moneyLocale)}
                 </span>
-              </Link>
+              </BillingLedgerLink>
             ) : null}
           </div>
         </div>

@@ -1,9 +1,15 @@
+import { firstStageAdminId, credentialTokenHash, stageEnrollment, stageEnrollmentSelect, stagedAccount } from '@/server/auth/staged-enrollment';
+import { readResendAccessConfig, resendAccessSelected } from '@/lib/resend-access.mjs';
+import { assertDemoOperator } from '@/server/db/demo-operator-identity';
+import { submitResendAccess } from '@/server/adapters/mail/resend-access';
+import { accessRecipientAllowed, emailAccessSelected, immediatePurpose } from '@/server/auth/email-access-mode';
+import { privateDemoMailDisabled } from '@/lib/private-demo.mjs';
 import { openCandidate } from '@/server/crypto/address-candidate';
 import { accountMailboxUncontested, candidateMailboxAvailable } from './account-mailbox';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { CredentialMail, MailAttempt, MailChannel, Prisma } from '@/generated/prisma/client';
 import { prisma } from '@/server/db/prisma';
-import { credentialEligible, emailTrialEnabled, trialPurpose } from '@/server/auth/email-trial-policy';
+import { canDeliverCredential, emailTrialEnabled, trialPurpose } from '@/server/auth/email-trial-policy';
 import { env } from '@/lib/env';
 import { trialActionModes } from '@/server/adapters/mail/credential-action';
 import { buildCredentialEmail, buildSmtpTestEmail } from '@/server/adapters/mail/templates';
@@ -11,16 +17,17 @@ import { NonLocalTestRelay, InvalidMailConfiguration, readObservedSmtpConfig, su
 import { deliverSecurityAlerts, recoverSecurityLeases } from './security-alert-delivery';
 import type { SmtpObservation } from '@/server/adapters/mail/smtp-observation';
 import { databaseNow, lockMailAccount } from './credential-mail.service';
+import { quarterHourTargetApproved, type QuarterHourTarget } from './quarter-hour-target';
 import { ConflictError } from './errors';
 import { DEFAULT_SCAN_MS, MAIL_LEASE_MS as LEASE, lockMailChannel as lockChannel, mailCapacityAvailable } from './mail-transport-budget';
 export { DEFAULT_SCAN_MS } from './mail-transport-budget';
 const RETRY_MARGIN = 120_000;
 type Tx = Prisma.TransactionClient;
-type Origin = 'MANUAL' | 'AUTO' | 'CREDENTIAL';
+type Origin = 'MANUAL' | 'AUTO' | 'CREDENTIAL' | 'ACCESS_HTTPS';
 const after = (now: Date, ms: number) => new Date(now.getTime() + ms);
 const terminal = ['ACCEPTED', 'UNCERTAIN', 'PERMANENT', 'EXHAUSTED', 'EXPIRED', 'SUPPRESSED'];
 function saveProbe(channel: MailChannel, attempt: MailAttempt, result: SmtpObservation, at: Date): Prisma.MailChannelUpdateInput {
-  if (attempt.origin === 'CREDENTIAL') return {};
+  if (attempt.origin === 'CREDENTIAL' || attempt.origin === 'ACCESS_HTTPS') return {};
   const field = attempt.origin === 'MANUAL' ? 'manual' : 'automatic';
   const previous = channel[field] as {
     sequence?: string;
@@ -72,7 +79,7 @@ async function recordOutcome(tx: Tx, channel: MailChannel, attempt: MailAttempt,
     if (intent?.attemptId === attempt.id) {
       const retryable = ['TEMPORARY', 'UNAVAILABLE', 'CONFIGURATION'].includes(result.outcome);
       const wait = (intent.attempts === 1 ? 60_000 : 300_000) + Math.floor(Math.random() * 5_000);
-      const nextAt = after(now, wait);
+      const nextAt = after(now, Math.max(wait, result.retryAfterMs ?? 0));
       let state: string = result.outcome;
       let reason: string = result.outcome;
       const pausedLogin = intent.purpose === 'LOGIN_LINK' && intent.generation <= channel.loginPauseThrough;
@@ -123,6 +130,7 @@ async function recordOutcome(tx: Tx, channel: MailChannel, attempt: MailAttempt,
     await cancelReservation(tx, attempt, now);
     return;
   }
+  if (attempt.origin === 'ACCESS_HTTPS') return; // HTTPS outcomes do not operate the SMTP circuit.
   const observation = saveProbe(channel, attempt, result, now);
   const sameConfig = channel.config === attempt.config;
   const assignedProbe = channel.probeId === attempt.id;
@@ -254,30 +262,77 @@ async function cancelReservation(tx: Tx, attempt: MailAttempt, now: Date) {
     });
   }
 }
-export async function reserveMail(manual: boolean, intervalMs: number) {
+/** Prisma stores CredentialMail deadlines as UTC timestamps without time zone. */
+export function clearExpiredMailCandidates(db: Tx) {
+  return db.$executeRaw`UPDATE "CredentialMail" SET "candidateBox" = NULL
+    WHERE "candidateBox" IS NOT NULL AND "expiresAt" <= (clock_timestamp() AT TIME ZONE 'UTC')`;
+}
+
+/** The previous external handoff must be the numbered attempt for this generation.
+ * A later abandoned pre-handoff claim may have overwritten attemptId without
+ * incrementing attempts. Never infer certainty from QUEUED alone. */
+async function nextProvenStageRetry(tx: Tx, to: string, now: Date) {
+  const [row] = await tx.$queryRaw<{ id: string }[]>`SELECT i.id FROM "CredentialMail" i
+    JOIN "User" u ON u.id = i."userId"
+    WHERE i.state = 'QUEUED' AND i.reason = 'TEMPORARY' AND i."revokedAt" IS NULL
+      AND i.purpose IN ('VERIFY_EMAIL', 'LOGIN_LINK') AND i.attempts BETWEEN 1 AND 2
+      AND u.email = ${to} AND u."isActive"
+      AND i."nextAt" <= (${now.toISOString()}::timestamptz AT TIME ZONE 'UTC')
+      AND i."expiresAt" > (${after(now, RETRY_MARGIN).toISOString()}::timestamptz AT TIME ZONE 'UTC')
+      AND EXISTS (SELECT 1 FROM "MailAttempt" a
+        WHERE a."intentId" = i.id AND a.number = i.attempts AND a.origin = 'ACCESS_HTTPS'
+          AND a.outcome = 'TEMPORARY' AND a.phase = 'FINAL' AND a."finishedAt" IS NOT NULL)
+    ORDER BY i."nextAt", i.id LIMIT 1`;
+  return row?.id;
+}
+
+export async function reserveMail(manual: boolean, intervalMs: number, intentId?: string, scheduled?: QuarterHourTarget) {
+  const https = resendAccessSelected();
+  const config = https ? readResendAccessConfig() : null;
+  if (scheduled && (!config || intentId || manual)) return null;
+  if (https && (!config || (!intentId && !scheduled) || manual)) return null;
+  if (intentId !== undefined && (!intentId || manual || (!https && !emailTrialEnabled()))) return null;
   // Standalone sweep before taking the channel or account locks: its intent row
   // locks are released even when recovering a worker with an abandoned handoff.
-  await prisma.$executeRaw`UPDATE "CredentialMail" SET "candidateBox" = NULL
-    WHERE "candidateBox" IS NOT NULL AND "expiresAt" <= clock_timestamp()`;
+  if (!intentId && !scheduled) await clearExpiredMailCandidates(prisma);
   return prisma.$transaction(async tx => {
+    if (scheduled && !await quarterHourTargetApproved(tx, scheduled)) return null;
+    if (https && !scheduled) await assertDemoOperator(tx, 'airmanager_email_stage');
     await lockChannel(tx);
     const now = await databaseNow(tx);
-    if (!manual) await tx.mailChannel.update({ where: { id: 1 }, data: { heartbeatAt: now } });
-    await recover(tx, now);
+    if (https) {
+      // An interrupted callback cannot occupy one of the two slots indefinitely.
+      // Only release abandoned HTTPS leases; never dispatch another account's mail.
+      const abandoned = await tx.mailAttempt.findMany({ where: { origin: 'ACCESS_HTTPS', finishedAt: null, leaseUntil: { lte: now },
+        ...(scheduled && { intent: { purpose: { in: ['LOGIN_LINK', 'VERIFY_EMAIL'] }, user: { email: config!.to } } }),
+      }, ...(scheduled && { take: 2, orderBy: { leaseUntil: 'asc' } }) });
+      for (const item of abandoned) {
+        if (item.phase === 'HANDOFF') {
+          const channel = await tx.mailChannel.findUniqueOrThrow({ where: { id: 1 } });
+          await recordOutcome(tx, channel, item, { outcome: 'UNCERTAIN', phase: 'MESSAGE', channel: false }, now);
+        } else await cancelReservation(tx, item, now);
+      }
+    }
+    const selectedId = scheduled ? await nextProvenStageRetry(tx, config!.to, now) : intentId;
+    if (scheduled && !selectedId) return null;
+    if (!manual && !selectedId) await tx.mailChannel.update({ where: { id: 1 }, data: { heartbeatAt: now } });
+    if (!selectedId) await recover(tx, now);
     const channel = await tx.mailChannel.findUniqueOrThrow({
       where: {
         id: 1
       }
     });
-    if (channel.mode === 'PROBING' || !await mailCapacityAvailable(tx, now, manual ? null : intervalMs)) return null;
-    const paused = channel.mode === 'PAUSED';
+    if ((!https && channel.mode === 'PROBING') || !await mailCapacityAvailable(tx, now, manual ? null : intervalMs)) return null;
+    const paused = !https && channel.mode === 'PAUSED';
     if (paused && !manual && (!channel.probeAfter || channel.probeAfter > now)) return null;
     let intent: CredentialMail | null = null;
     if (!manual) {
       intent = await tx.credentialMail.findFirst({
         where: {
           state: 'QUEUED',
-          ...(!emailTrialEnabled() && { purpose: { in: ['INVITE' as const, 'PASSWORD_RESET' as const] }, user: { emailVerification: null } }),
+          ...(selectedId && { id: selectedId }),
+          ...(selectedId && { purpose: { in: ['VERIFY_EMAIL' as const, 'LOGIN_LINK' as const] } }),
+          ...(!https && !emailTrialEnabled() && { purpose: { in: ['INVITE' as const, 'PASSWORD_RESET' as const] }, user: { emailVerification: null } }),
           revokedAt: null,
           nextAt: {
             lte: now
@@ -294,7 +349,7 @@ export async function reserveMail(manual: boolean, intervalMs: number) {
       });
       if (!intent) return null;
     }
-    const origin: Origin = manual ? 'MANUAL' : paused ? 'AUTO' : 'CREDENTIAL';
+    const origin: Origin = https ? 'ACCESS_HTTPS' : manual ? 'MANUAL' : paused ? 'AUTO' : 'CREDENTIAL';
     const attempt = await tx.mailAttempt.create({
       data: {
         intentId: intent?.id,
@@ -337,8 +392,11 @@ export async function reserveMail(manual: boolean, intervalMs: number) {
 }
 
 /** Fence the previous worker and mint exactly one short-lived link for this attempt. Network I/O starts after commit. */
-export async function beginHandoff(reserved: MailAttempt, raw = randomBytes(32).toString('base64url')) {
+export async function beginHandoff(reserved: MailAttempt, raw = randomBytes(32).toString('base64url'), scheduled?: QuarterHourTarget) {
   return prisma.$transaction(async tx => {
+    // A removed operator pin stops the queued retry before it can mint a token.
+    // The unopened reservation will be released by normal lease recovery.
+    if (scheduled && !await quarterHourTargetApproved(tx, scheduled)) return null;
     const channel = await lockChannel(tx);
     const attempt = await tx.mailAttempt.findUniqueOrThrow({
       where: {
@@ -356,7 +414,10 @@ export async function beginHandoff(reserved: MailAttempt, raw = randomBytes(32).
     }) : null;
     if (current) await lockMailAccount(tx, current.userId);
     const now = await databaseNow(tx);
-    if (attempt.leaseUntil <= now || attempt.config !== channel.config || channel.mode !== 'ACTIVE' && channel.probeId !== attempt.id) {
+    const https = attempt.origin === 'ACCESS_HTTPS';
+    if (https) await assertDemoOperator(tx, 'airmanager_email_stage');
+    if (attempt.leaseUntil <= now || (https ? !readResendAccessConfig()
+      : attempt.config !== channel.config || (channel.mode !== 'ACTIVE' && channel.probeId !== attempt.id))) {
       await cancelReservation(tx, attempt, now);
       return null;
     }
@@ -367,7 +428,7 @@ export async function beginHandoff(reserved: MailAttempt, raw = randomBytes(32).
           id: attempt.intentId
         },
         include: {
-          user: { include: { emailVerification: true } }
+          user: { include: { emailVerification: true, ...stageEnrollmentSelect() } }
         }
       });
       if (intent.attemptId !== attempt.id || intent.state !== 'CLAIMED' || intent.revokedAt) {
@@ -380,10 +441,11 @@ export async function beginHandoff(reserved: MailAttempt, raw = randomBytes(32).
         return null;
       }
       const to = intent.purpose === 'CHANGE_EMAIL_NEW' ? openCandidate(intent) : intent.user.email;
-      if (!to || intent.purpose === 'CHANGE_EMAIL_NEW' &&
+      if (!to || (https && (!immediatePurpose(intent.purpose) || !accessRecipientAllowed(to) || (intent.purpose === 'VERIFY_EMAIL' && !stagedAccount(intent.user))))
+        || (emailAccessSelected() && immediatePurpose(intent.purpose) && !accessRecipientAllowed(to)) || intent.purpose === 'CHANGE_EMAIL_NEW' &&
           (to === intent.user.email || !await candidateMailboxAvailable(tx, intent.userId, intent.user.personId, to))
         || (intent.purpose === 'CHANGE_ADMIN_PASSWORD' && intent.expectedAdminPasswordVersion !== intent.user.adminPasswordVersion)
-        || !credentialEligible(intent.user, intent.purpose)
+        || !canDeliverCredential(intent.user, intent.purpose)
         || intent.user.emailVerification && !await accountMailboxUncontested(tx, intent.userId, intent.user.email)) {
         await tx.credentialMail.update({ where: { id: intent.id }, data: { state: 'SUPPRESSED', reason: 'REVOKED', revokedAt: now, observedAt: now } });
         await cancelReservation(tx, attempt, now);
@@ -434,7 +496,7 @@ export async function beginHandoff(reserved: MailAttempt, raw = randomBytes(32).
           userId: intent.userId,
           type: intent.purpose,
           expiresAt: intent.expiresAt,
-          tokenHash: createHash('sha256').update(raw).digest('hex')
+          tokenHash: credentialTokenHash(raw, intent.purpose, https ? readResendAccessConfig()!.origin : undefined)
         }
       });
       await tx.credentialMail.update({
@@ -506,7 +568,7 @@ export async function deferMailPreparation(attempt: MailAttempt, invalidConfig: 
     });
     const update = saveProbe(channel,current,result,now);
     const ownsChannelDecision = channel.mode === 'ACTIVE' || channel.probeId === current.id;
-    if (invalidConfig && channel.config === current.config && ownsChannelDecision) {
+    if (current.origin !== 'ACCESS_HTTPS' && invalidConfig && channel.config === current.config && ownsChannelDecision) {
       Object.assign(update,{mode:'PAUSED',reason:'CONFIGURATION',probeAfter:null,probeId:null});
     }
     if (Object.keys(update).length) await tx.mailChannel.update({where:{id:1},data:update});
@@ -515,13 +577,17 @@ export async function deferMailPreparation(attempt: MailAttempt, invalidConfig: 
 }
 export { NonLocalTestRelay } from '@/server/adapters/mail/observed-smtp';
 
-export async function processMailAttempt(attempt: MailAttempt, club?: string, loopbackOnly = false) {
+export async function processMailAttempt(attempt: MailAttempt, club?: string, loopbackOnly = false, scheduled?: QuarterHourTarget) {
   // Resolve the configured transport and render before the short database fence.
   // No asynchronous template work or SMTP settings read intervenes between commit and submission.
+  const httpsAttempt = attempt.origin === 'ACCESS_HTTPS';
+  const https = httpsAttempt ? readResendAccessConfig() : null;
+  if (scheduled && (!httpsAttempt || !https)) return null;
+  if (httpsAttempt && !https) return deferMailPreparation(attempt, true);
   let config;
-  try { config = await readObservedSmtpConfig(); }
+  try { config = https ? null : await readObservedSmtpConfig(); }
   catch (error) { return deferMailPreparation(attempt, error instanceof InvalidMailConfiguration); }
-  if (loopbackOnly) {
+  if (loopbackOnly && config) {
     if (!['localhost', '127.0.0.1', '::1'].includes(config.host)) {
       await prisma.$transaction(async tx => {
         await lockChannel(tx);
@@ -545,7 +611,7 @@ export async function processMailAttempt(attempt: MailAttempt, club?: string, lo
           user: {
             select: {
               email: true,
-              locale: true, emailVerification: { select: { userId: true } }
+              locale: true, emailVerification: { select: { userId: true, verifiedAt: true } }
             }
           }
         }
@@ -553,7 +619,7 @@ export async function processMailAttempt(attempt: MailAttempt, club?: string, lo
       if (intent) {
         const trialDelivery = trialPurpose(intent.purpose);
         isolatedDelivery = trialDelivery || Boolean(intent.user.emailVerification);
-        if (isolatedDelivery && !['localhost', '127.0.0.1', '::1'].includes(config.host)) {
+        if (isolatedDelivery && config && !['localhost', '127.0.0.1', '::1'].includes(config.host)) {
           await prisma.$transaction(async tx => {
             await lockChannel(tx);
             const now = await databaseNow(tx);
@@ -563,11 +629,12 @@ export async function processMailAttempt(attempt: MailAttempt, club?: string, lo
           });
           return null;
         }
-        if (isolatedDelivery && config.host === 'localhost') config.host = '127.0.0.1';
+        if (isolatedDelivery && config?.host === 'localhost') config.host = '127.0.0.1';
         const locale = intent.user.locale === 'en' ? 'en' : 'it';
-        const url = new URL(trialDelivery ? '/' + locale + '/email-access' : '/set-password', env.APP_URL);
+        const url = new URL(trialDelivery ? '/' + locale + '/email-access' : '/set-password', https?.origin ?? env.APP_URL);
         if (intent.purpose !== 'INVITE' && intent.purpose !== 'PASSWORD_RESET') {
-          url.searchParams.set('purpose', trialActionModes[intent.purpose]);
+          const firstLogin = https && intent.purpose === 'LOGIN_LINK' && intent.userId === firstStageAdminId && intent.user.emailVerification?.verifiedAt === null;
+          url.searchParams.set('purpose', firstLogin ? 'first-login' : trialActionModes[intent.purpose]);
           url.hash = raw;
         } else {
           url.searchParams.set('token', raw);
@@ -588,32 +655,38 @@ export async function processMailAttempt(attempt: MailAttempt, club?: string, lo
     return deferMailPreparation(attempt,false);
   }
   if (!message) return deferMailPreparation(attempt,false);
-  const handoff = await beginHandoff(attempt, raw);
+  const handoff = await beginHandoff(attempt, raw, scheduled);
   if (!handoff) return null;
   let result: SmtpObservation;
   try {
     // The account read under the handoff lock is authoritative for the envelope.
     if (handoff.credential) message.to = handoff.credential.to;
     const credential = handoff.credential;
-    result = await submitObservedMail(config, message, isolatedDelivery && credential ? async () => {
+    const stillEligible = isolatedDelivery && credential ? async () => {
+      if (https) await assertDemoOperator(prisma, 'airmanager_email_stage');
       // The greeting or SMTP authentication can take time. Check immediately
       // before handing the single-recipient message to SMTP, outside all locks.
-      const token = await prisma.authToken.findUnique({ where: { tokenHash: createHash('sha256').update(raw).digest('hex') },
-        include: { user: { include: { emailVerification: true } } } });
+      const token = await prisma.authToken.findUnique({ where: { tokenHash: credentialTokenHash(raw, credential.purpose, https?.origin) },
+        include: { user: { include: { emailVerification: true, ...stageEnrollmentSelect() } } } });
       if (credential.purpose === 'LOGIN_LINK') {
         const channel = await prisma.mailChannel.findUniqueOrThrow({ where: { id: 1 }, select: { loginLinksPaused: true, loginPauseThrough: true } });
         if (channel.loginLinksPaused || credential.generation <= channel.loginPauseThrough) return false;
       }
-      if (!token || token.usedAt || token.expiresAt <= await databaseNow(prisma) || token.user.email !== credential.accountEmail
+      if (!token || token.usedAt || +token.expiresAt <= +(await databaseNow(prisma)) + (scheduled ? RETRY_MARGIN : 0) || token.user.email !== credential.accountEmail
         || (token.type === 'CHANGE_ADMIN_PASSWORD' && credential.expectedAdminPasswordVersion !== token.user.adminPasswordVersion)
-        || !credentialEligible(token.user, token.type) || !await accountMailboxUncontested(prisma, token.userId, token.user.email)) return false;
+        || !canDeliverCredential(token.user, token.type) || !await accountMailboxUncontested(prisma, token.userId, token.user.email)) return false;
       if (token.type === 'CHANGE_EMAIL_NEW') {
         const intent = await prisma.credentialMail.findFirst({ where: { generation: credential.generation, tokenId: token.id, revokedAt: null } });
         return Boolean(intent && openCandidate(intent) === credential.to &&
           await candidateMailboxAvailable(prisma, token.userId, token.user.personId, credential.to));
       }
-      return token.user.email === credential.to;
-    } : undefined);
+      return token.user.email === credential.to && (!scheduled || await quarterHourTargetApproved(prisma, scheduled));
+    } : undefined;
+    if (https && credential && stillEligible) {
+      result = await submitResendAccess(https, credential.purpose, attempt.id, message, stillEligible);
+    } else if (!httpsAttempt && config) {
+      result = await submitObservedMail(config, message, stillEligible, credential?.purpose);
+    } else result = { outcome: 'SUPPRESSED', phase: 'RECIPIENT', channel: false };
   } catch {
     result = { outcome: 'UNCERTAIN', phase: 'MESSAGE', channel: false };
   }
@@ -621,6 +694,7 @@ export async function processMailAttempt(attempt: MailAttempt, club?: string, lo
   return result;
 }
 export async function runMailCycle(intervalMs = DEFAULT_SCAN_MS, loopbackOnly = false) {
+  if (privateDemoMailDisabled()) throw new Error('Private demo SMTP is disabled.');
   await prisma.$transaction(async tx => {
     await lockChannel(tx);
     const now = await databaseNow(tx);
@@ -635,6 +709,7 @@ export async function runMailCycle(intervalMs = DEFAULT_SCAN_MS, loopbackOnly = 
     const cutoff = after(now, -14 * 86_400_000);
     await tx.credentialMail.deleteMany({
       where: {
+        OR: [{ operatorId: { not: null } }, { actionKey: null }, { actionKey: { not: stageEnrollment.actionKey } }],
         state: {
           in: terminal
         },

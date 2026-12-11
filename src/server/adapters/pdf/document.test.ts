@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderReportPdf, type PdfColumn } from './document';
 
 type Row = { id: number; status: string };
@@ -124,5 +124,98 @@ describe('renderReportPdf (story 17.7)', () => {
     expect(pages[1]).toContain('Identificativo');
     expect(pages[1]).toContain('Totale: 31');
     expect(pages[1]).toContain('Pag. 2 di 2');
+  });
+});
+
+describe('report stationery', () => {
+  const setting = 'AIRMANAGER_PDF_STATIONERY_JSON';
+  const stationery = {
+    name: 'Club PDF sintetico', legalName: 'Club PDF sintetico ASD',
+    address: 'Via delle Prove 1 · Città', contact: 'club@example.invalid · CF DEMO-123',
+  };
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('repeats configured stationery and numbering on every sheet and keeps the airfield on the first', async () => {
+    vi.stubEnv(setting, JSON.stringify(stationery));
+    const pdf = await renderReportPdf({
+      ...props(Array.from({ length: 72 }, (_, id) => ({ id, status: 'Élodie Łódź' }))),
+      title: 'Registro voli', subtitle: 'Periodo sintetico',
+    });
+    const pages = pageTexts(pdf);
+    expect(pages.length).toBeGreaterThan(1);
+    for (const [index, page] of pages.entries()) {
+      for (const value of [...Object.values(stationery), 'Registro voli', `Pag. ${index + 1} di ${pages.length}`]) {
+        expect(page).toContain(value);
+      }
+      expect(page.includes('AirManager Sintetico')).toBe(index === 0);
+    }
+    const info = execFileSync('pdfinfo', ['-'], { input: pdf, encoding: 'utf8' });
+    expect(info).toMatch(/Title:\s+Registro voli/);
+    expect(info).toContain(stationery.name);
+    expect(info).toMatch(/Author:\s+Club PDF sintetico/);
+  });
+
+  it('requires configured stationery at runtime in an email-stage build', async () => {
+    vi.stubEnv('AIRMANAGER_COMPILED_PREVIEW_PROFILE', 'email-stage');
+    vi.stubEnv(setting, undefined);
+    await expect(renderReportPdf(props([]))).rejects.toThrow(/^Invalid AIRMANAGER_PDF_STATIONERY_JSON$/);
+  });
+
+  it('uses the existing airfield branding on every sheet when stationery is absent', async () => {
+    vi.stubEnv(setting, undefined);
+    const pdf = await renderReportPdf(props(Array.from({ length: 60 }, (_, id) => ({ id, status: 'ok' }))));
+    const pages = pageTexts(pdf);
+    expect(pages.length).toBeGreaterThan(1);
+    for (const page of pages) expect(page).toContain('AirManager Sintetico');
+    const info = execFileSync('pdfinfo', ['-'], { input: pdf, encoding: 'utf8' });
+    expect(info).toMatch(/Author:\s+AirManager Sintetico/);
+  });
+
+  it.each(['', 'not JSON', '{}', JSON.stringify({ ...stationery, address: '' }),
+    JSON.stringify({ ...stationery, name: 'a'.repeat(121) }),
+    JSON.stringify({ ...stationery, contact: 'Unexpected\nline' }),
+    JSON.stringify({ ...stationery, extra: 'field' })])('rejects invalid configured stationery without echoing its contents', async (value) => {
+    vi.stubEnv(setting, value);
+    await expect(renderReportPdf(props([]))).rejects.toThrow(/^Invalid AIRMANAGER_PDF_STATIONERY_JSON$/);
+  });
+
+  it('continues a multiline statement on branded pages without losing entries or totals', async () => {
+    const marks = Array.from({ length: 64 }, (_, i) => `N${String(i + 1).padStart(2, '0')}`);
+    const fields = ['Date', 'Type', 'Description', 'Amount', 'Balance', 'Registered by'];
+    const pdf = await renderReportPdf({
+      ...props([]), title: 'Account statement', rows: ['Opening transaction', marks.join('\n'), 'Following transaction'],
+      columns: fields.map(header => ({ header, value: (note: string) => header === 'Description' ? note : '—' })),
+      totals: [{ label: 'Closing balance', value: '€ 12' }],
+    });
+    const pages = pageTexts(pdf);
+    expect(pages).toHaveLength(2);
+    expect(pages.join(' ').match(/N\d{2}/g)).toEqual(marks);
+    for (const [i, page] of pages.entries()) {
+      expect(page).toMatch(/N\d{2}/);
+      expect(page).toContain('Account statement');
+      expect(page).toContain(`Pag. ${i + 1} di 2`);
+    }
+    expect(pages[0]).toContain('Opening transaction');
+    expect(pages.at(-1)).toContain('Following transaction');
+    expect(pages.at(-1)).toContain('Closing balance: € 12');
+  });
+
+  it('prints the light AirManager chevron and underline inside the dark tile on every page', async () => {
+    const pdf = await renderReportPdf(props(Array.from({ length: 60 }, (_, id) => ({ id, status: 'ok' }))));
+    const pages = pageTexts(pdf);
+    expect(pages.length).toBeGreaterThan(1);
+    for (let i = 1; i <= pages.length; i++) {
+      // At 144 dpi the 30 pt mark is 60 px. Crop it from the actual printed sheet.
+      const raster = execFileSync('pdftoppm', ['-f', String(i), '-l', String(i), '-singlefile',
+        '-gray', '-r', '144', '-x', '72', '-y', '56', '-W', '60', '-H', '60', '-'], { input: pdf });
+      const header = Buffer.from('P5\n60 60\n255\n');
+      expect(raster.subarray(0, header.length)).toEqual(header);
+      const pixel = (x: number, y: number) => raster[header.length + y * 60 + x];
+      expect(pixel(30, 23)).toBeGreaterThan(220); // chevron
+      expect(pixel(30, 37)).toBeGreaterThan(220); // rounded underline
+      expect(pixel(30, 33)).toBeLessThan(55); // gap
+      expect(pixel(7, 30)).toBeLessThan(55); // dark tile
+      expect(pixel(0, 0)).toBeGreaterThan(220); // rounded outside corner
+    }
   });
 });

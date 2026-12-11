@@ -14,6 +14,9 @@
     "empty": "No results.",
     "failed": "Search failed. Try again."
   },
+  "CashTopUp": {
+    "categoryUnavailable": "Top-up not recorded. In Settings → Cash categories, create or reactivate the category named “Ricariche”, save, then record the top-up."
+  },
   "IdempotentSubmission": {
     "inProgress": "This operation is still in progress. Wait a few seconds, then retry without changing the details.",
     "uncertain": "No confirmation arrived. The operation may already have been recorded. Retry without changing the details to check the outcome.",
@@ -144,7 +147,12 @@
       "verify": "Confirm address",
       "verifyAdmin": "Confirm email and set password",
       "passwordTooLong": "The password is too long. Choose a shorter password.",
+      "adminVerifiedStaging": "Email verified. Request an email link to sign in.",
+      "adminVerifiedEmergency": "Email verified. You can sign in by email. Your administrator password is available during confirmed email service outages.",
       "adminVerified": "Email verified. Your password is set. You can sign in by email or use administrator password sign-in.",
+      "first-loginTitle": "First administrator sign-in",
+      "first-loginHelp": "Enter the address that received the link and choose your personal password.",
+      "first-login": "Confirm and sign in",
       "loginTitle": "Confirm sign-in",
       "loginHelp": "Enter the address where you received the link and confirm to sign in.",
       "login": "Confirm and sign in",
@@ -1138,6 +1146,7 @@
           "charged": "Normal charge",
           "noCharge": "Not charged"
         },
+        "chargeHint": "The flight is charged at the applicable rates.",
         "noChargeHint": "The flight is not charged: it shows at €0 in the account statement. The instructor's compensation still accrues.",
         "studentOnlyHint": "Student without a pilot license: flight type is always School.",
         "studentOnlyCorrectionHint": "This person currently has only a student profile. The flight is recorded as {type}: you can leave it unchanged or switch it to School.",
@@ -1664,6 +1673,16 @@
     "smtp": {
       "title": "Email (SMTP)",
       "sub": "Outgoing mail for invitations, reminders and alerts",
+      "previewTest": {
+        "destination": "In this Preview the test goes only to the Gmail address set on the server. One test every 15 minutes. The history below covers SMTP.",
+        "disabled": "Manual email testing is disabled in this Preview.",
+        "clubContact": "Club contact address. The Preview test uses its own fixed recipient.",
+        "ACCEPTED": "Resend accepted the test email. Check the configured inbox to confirm receipt.",
+        "REJECTED": "Resend declined the test email.",
+        "UNCERTAIN": "Acceptance could not be confirmed. Check the configured inbox before requesting another test.",
+        "limited": "A test was requested in the last 15 minutes. Wait until that interval has passed.",
+        "unavailable": "The manual email test is unavailable."
+      },
       "testEmail": "Send test email",
       "testEmailSent": "Test email sent.",
       "testEmailFailed": "Send failed. Check the SMTP configuration.",
@@ -1952,6 +1971,8 @@
   },
   "BillingPage": {
     "title": "Billing",
+    "ledgerLoading": "Loading transactions…",
+    "ledgerError": "Could not load transactions. Reload the page to try again.",
     "refreshError": "The change was saved, but the data did not update. Reload the page.",
     "sub": "{count, plural, one {# transaction} other {# transactions}} · {period}",
     "periodAll": "full history",
@@ -2018,6 +2039,7 @@
       "noResultImpact": "does not affect the result"
     },
     "filters": {
+      "invalidDate": "Enter a valid date or clear the filters.",
       "dateFrom": "From",
       "dateTo": "To",
       "bookType": "Type",
@@ -2033,9 +2055,12 @@
     "exportMenu": {
       "label": "Export",
       "xlsLabel": "Transactions (Excel)",
-      "pdfLabel": "Cash report (PDF)"
+      "pdfLabel": "Transactions (PDF)",
+      "tooManyRows": "The {format} limit is {max, number} rows. Narrow your filters to export the transactions.",
+      "stale": "The displayed transactions have changed. Return to Billing, refresh the table and select Export again."
     },
     "byCategory": {
+      "reportPdf": "Cash report (PDF)",
       "title": "Cash by category",
       "sub": "{month}",
       "empty": "No movements recorded this month.",
@@ -2192,6 +2217,8 @@
       "fleetUtilization": "Fleet utilization"
     },
     "charts": {
+      "monthlyData": "Monthly data",
+      "month": "Month",
       "revenue": {
         "title": "Earned revenue",
         "sub": "{count, plural, one {last month} other {last # months}} · €"

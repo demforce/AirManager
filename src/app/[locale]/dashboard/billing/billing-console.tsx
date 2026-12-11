@@ -50,9 +50,11 @@ import { Avatar } from '@/components/ui/avatar';
 import { SlideOver } from '@/components/ui/slide-over';
 import { dismissHistoryLayerIfSameSearch, prepareHistoryNavigation } from '@/components/ui/history-layer';
 import { useToast } from '@/components/ui/toast';
-import { Link, useRouter } from '@/i18n/navigation';
+import { Link } from '@/i18n/navigation';
 import { NEGATIVE_BALANCES_HREF } from '@/lib/negative-balance-links';
+import { EXPORT_MAX_ROWS, PDF_EXPORT_MAX_ROWS } from '@/lib/export-caps';
 import { buildPdfExportHref } from '@/lib/export-href';
+import { billingPeriodError } from '@/lib/billing-live';
 import { currentMonthRange } from '@/lib/period-presets';
 import type { AppLocale } from '@/i18n/routing';
 import type { PaymentMethodDto } from '@/lib/schemas/accounts';
@@ -61,7 +63,8 @@ import { formatCents, parseCents } from '@/lib/money';
 import { ledgerClubAmountCents, type BookTypeDto, type TransactionRowDto } from '@/lib/schemas/transactions';
 import { formatDateOnly, formatMinutes, formatMonthYear } from '@/lib/time';
 import { TransactionEditor, type TransactionEditorLabels } from './transaction-editor';
-import { useBillingLive } from './billing-live';
+import { BillingLedgerLink, useBillingLive } from './billing-live';
+import { billingFilterQuery, billingPageQuery, buildFilterQuery, type BillingFilters } from '@/lib/billing-page-query';
 
 type PersonOption = { id: string; firstName: string; lastName: string };
 type CategoryOption = { id: string; name: string };
@@ -70,24 +73,17 @@ type CategoryOption = { id: string; name: string };
 type SheetStep = 'none' | 'adjust' | 'reverse' | 'reclassify';
 
 /** Free-text pilot filter (story 13.5, AC 1) — `personQuery` replaces the old `SearchCombobox`-driven `personId`, same idiom as `pilots-console.tsx`'s own name filter. `bookType`/`categoryId`/`unattributed` (story Billing-2) replace the old combined `type` param. */
-export type BillingFilters = { dateFrom: string; dateTo: string; bookType: string; categoryId: string; personQuery: string; unattributed: boolean };
+type BillingPeriod = Pick<BillingFilters, 'dateFrom' | 'dateTo'>;
 
-/**
- * Same debounce-before-navigating idiom as `pilots-console.tsx`/`fleet-console.tsx`,
- * plus the `cancel` this page needs (review 15.6 MINOR-1, re-measured here):
- * a navigation REMOUNTS this console (`page.tsx:175`'s own `key` —
- * `{"before":"ZZZ-remount-probe","after":"","remounted":true}`), so a timer
- * still pending when the "Filtri" panel opens would close that panel ~400ms
- * later, under the reader's thumb.
- */
-function useDebouncedCallback(callback: (value: string) => void, delayMs: number): { run: (value: string) => void; cancel: () => void } {
+/** A pending search belongs to the URL where it was typed. */
+function useDebouncedCallback(callback: (value: string) => void, delayMs: number, filters: BillingFilters): { run: (value: string) => void; cancel: () => void } {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(
     () => () => {
       if (timerRef.current) clearTimeout(timerRef.current);
     },
-    [],
+    [filters],
   );
 
   function cancel(): void {
@@ -98,7 +94,8 @@ function useDebouncedCallback(callback: (value: string) => void, delayMs: number
   return {
     run: (value: string) => {
       cancel();
-      timerRef.current = setTimeout(() => callback(value), delayMs);
+      const href = window.location.href;
+      timerRef.current = setTimeout(() => { if (window.location.href === href) callback(value); }, delayMs);
     },
     cancel,
   };
@@ -112,7 +109,6 @@ export type BillingConsoleLabels = {
   exportMenu: { label: string; xlsLabel: string; pdfLabel: string };
   table: {
     cardTitle: string;
-    shown: string;
     date: string;
     pilot: string;
     type: string;
@@ -196,17 +192,12 @@ export type BillingConsoleLabels = {
 };
 
 export type BillingConsoleProps = {
-  filters: BillingFilters;
   personOptions: PersonOption[];
   categoryOptions: CategoryOption[];
-  exportHref: string;
   moneyLocale: 'it' | 'en';
   locale: 'it' | 'en';
   labels: BillingConsoleLabels;
 };
-
-/* 9 columns now (story Billing-2): Data/Pilota/Tipo/Descrizione/Metodo/Entrate/Uscite/Stato/Azioni — Metodo widened to fit the inline reclassify <select> (AC 3); Tipo narrowed (ricavo/costo/acconto/giroconto are all short, unlike the old raw kind labels). */
-const COLS = '92px 1.1fr 112px minmax(160px,1.3fr) 126px 96px 96px 104px 72px';
 
 const BOOK_TYPES: readonly BookTypeDto[] = ['REVENUE', 'COST', 'DEPOSIT', 'TRANSFER'];
 
@@ -246,20 +237,24 @@ function initialsFor(name: string): string {
 }
 
 export function BillingConsole({
-  filters: initialFilters,
   personOptions,
   categoryOptions,
-  exportHref,
   moneyLocale,
   locale,
   labels,
 }: BillingConsoleProps) {
-  const router = useRouter();
   const tEmpty = useTranslations('EmptyState');
   const tBilling = useTranslations('BillingPage');
-  const { snapshot, reconcile, cancelPending } = useBillingLive();
-  const { items, page, pageSize, total } = snapshot.transactions;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const tPeriod = useTranslations('AccountStatementPage.period');
+  const { snapshot, reconcile, navigate: navigateLedger, filters, confirmedFilters, status } = useBillingLive();
+  const ledger = status === 'ready' ? snapshot.transactions : null;
+  const items = ledger?.items ?? [];
+  // A page turn inside the same result set keeps the keyboard user's focused
+  // pager mounted. Counts and downloads are shown only after confirmation.
+  const sameFilters = confirmedFilters && billingPageQuery(confirmedFilters, 1).toString() === billingPageQuery(filters, 1).toString();
+  const pager = ledger ?? (status === 'pending' && sameFilters ? snapshot.transactions : null);
+  const page = pager?.page ?? 1;
+  const totalPages = pager ? Math.ceil(pager.total / pager.pageSize) : 0;
   const byCategory = snapshot.summary.byCategory.categories;
   const compensation = snapshot.compensation;
   const negativeBalances = snapshot.negativeBalances.top;
@@ -269,12 +264,22 @@ export function BillingConsole({
   function reconcileAfterWrite(): void {
     void reconcile().catch(() => toast.show(tBilling('refreshError'), 'warn'));
   }
-  const [filters, setFilters] = useState<BillingFilters>(initialFilters);
-  const reportPeriod = initialFilters.dateFrom && initialFilters.dateTo
-    ? { from: initialFilters.dateFrom, to: initialFilters.dateTo }
+  // Only an unfinished, inverted edit lives here. Navigation and exports keep the applied filters.
+  const [invalidPeriod, setInvalidPeriod] = useState<BillingPeriod | null>(
+    status === 'invalid' ? filters : null,
+  );
+  const desktopPeriod = invalidPeriod ?? filters;
+  function dateErrorText(period: BillingPeriod): string {
+    return billingPeriodError(period.dateFrom, period.dateTo) === 'invalidDate' ? tBilling('filters.invalidDate') : tPeriod('invalidRange');
+  }
+  const reportPeriod = confirmedFilters?.dateFrom && confirmedFilters.dateTo
+    ? { from: confirmedFilters.dateFrom, to: confirmedFilters.dateTo }
     : currentMonthRange(new Date(snapshot.asOf));
-  const cashReportPdfHref = buildPdfExportHref('/api/v1/cash-report/pdf', reportPeriod, locale);
-  const [personQueryInput, setPersonQueryInput] = useState(initialFilters.personQuery);
+  const cashReportPdfHref = status !== 'invalid' && confirmedFilters && buildPdfExportHref('/api/v1/cash-report/pdf', reportPeriod, locale);
+  const exportQuery = confirmedFilters && billingFilterQuery(confirmedFilters);
+  exportQuery?.set('locale', locale);
+  const [personQueryInput, setPersonQueryInput] = useState(filters.personQuery);
+  const [previousFilters, setPreviousFilters] = useState(filters);
   const [editorOpen, setEditorOpen] = useState(false);
 
   const [adjustingRow, setAdjustingRow] = useState<TransactionRowDto | null>(null);
@@ -299,9 +304,7 @@ export function BillingConsole({
   // --- phone-only state (story 15.8a) -------------------------------------
   // The row-detail sheet and its three second steps (rettifica, storno,
   // riclassifica — ratifica R-15.8a-g), plus the draft of the "Filtri" panel.
-  // All of it dies with the console at every navigation (`page.tsx:175`'s own
-  // `key`, re-measured), which is exactly why the panel applies ONCE instead
-  // of navigating per change (AD-3).
+  // The filter panel edits its own draft and applies all fields together (AD-3).
   const [sheetId, setSheetId] = useState<string | null>(null);
   const [sheetStep, setSheetStep] = useState<SheetStep>('none');
   const [sheetAmount, setSheetAmount] = useState('');
@@ -312,6 +315,17 @@ export function BillingConsole({
   const [sheetMethod, setSheetMethod] = useState<PaymentMethodDto | null>(null);
   /** `null` while the panel is closed; the filter values being edited while it is open. */
   const [filterDraft, setFilterDraft] = useState<BillingFilters | null>(null);
+  if (previousFilters !== filters) {
+    setPreviousFilters(filters);
+    setAdjustingRow(null);
+    setReversingRow(null);
+    setSheetId(null);
+    setSheetStep('none');
+    setPersonQueryInput(filters.personQuery);
+    setInvalidPeriod(billingPeriodError(filters.dateFrom, filters.dateTo) ? filters : null);
+  }
+  const panelPeriodInvalid = filterDraft !== null && billingPeriodError(filterDraft.dateFrom, filterDraft.dateTo) !== null;
+  const panelDateToRef = useRef<HTMLInputElement>(null);
   /**
    * One ref per action button and one per step's first control: the sheet moves
    * focus INTO a step when it opens and BACK to the button that opened THAT
@@ -329,35 +343,32 @@ export function BillingConsole({
   /** The step being LEFT, read by the focus effect to pick which button gets the focus back. */
   const sheetPreviousStepRef = useRef<SheetStep>('none');
 
-  function buildFilterQuery(next: BillingFilters): Record<string, string> {
-    const query: Record<string, string> = {};
-    if (next.dateFrom) query['dateFrom'] = next.dateFrom;
-    if (next.dateTo) query['dateTo'] = next.dateTo;
-    if (next.bookType) query['bookType'] = next.bookType;
-    if (next.categoryId) query['categoryId'] = next.categoryId;
-    if (next.personQuery) query['personQuery'] = next.personQuery;
-    if (next.unattributed) query['unattributed'] = 'true';
-    return query;
+  function applyFilters(next: BillingFilters, replace = false): void {
+    navigateLedger(new URLSearchParams(buildFilterQuery(next)).toString(), replace);
   }
 
+  const debouncedPersonQuery = useDebouncedCallback((personQuery: string) => {
+    applyFilters({ ...filters, personQuery });
+  }, 400, filters);
+
   function navigate(next: BillingFilters, replace = false): void {
-    cancelPending();
-    const params = new URLSearchParams(buildFilterQuery(next));
-    const search = params.toString();
-    const href = `/dashboard/billing${search ? `?${search}` : ''}`;
-    if (replace) router.replace(href);
-    else router.push(href);
+    debouncedPersonQuery.cancel();
+    applyFilters(next, replace);
   }
 
   function handleFilterChange(patch: Partial<BillingFilters>): void {
-    const next = { ...filters, ...patch };
-    setFilters(next);
-    navigate(next);
+    navigate({ ...filters, personQuery: personQueryInput, ...patch });
   }
 
-  const debouncedPersonQuery = useDebouncedCallback((value: string) => {
-    handleFilterChange({ personQuery: value });
-  }, 400);
+  function handleDateChange(field: keyof BillingPeriod, value: string): void {
+    const next = { dateFrom: desktopPeriod.dateFrom, dateTo: desktopPeriod.dateTo, [field]: value };
+    if (billingPeriodError(next.dateFrom, next.dateTo)) {
+      setInvalidPeriod(next);
+      return;
+    }
+    setInvalidPeriod(null);
+    handleFilterChange(next);
+  }
 
   function handlePersonQueryChange(value: string): void {
     setPersonQueryInput(value);
@@ -366,7 +377,7 @@ export function BillingConsole({
 
   function handleReset(replace = false): void {
     const cleared: BillingFilters = { dateFrom: '', dateTo: '', bookType: '', categoryId: '', personQuery: '', unattributed: false };
-    setFilters(cleared);
+    setInvalidPeriod(null);
     setPersonQueryInput('');
     navigate(cleared, replace);
   }
@@ -669,8 +680,8 @@ export function BillingConsole({
 
   /**
    * Opening the panel takes the pending search OVER (review 15.6 MINOR-1).
-   * Cancelling that timer is what keeps the panel open (its navigation would
-   * remount the console); carrying `personQueryInput` — the text as TYPED,
+   * Cancelling that timer keeps the visible register stable; carrying
+   * `personQueryInput` — the text as TYPED,
    * not the last applied one — into the draft is what keeps the typing:
    * "Applica" then sends search and panel filters in the SAME single
    * navigation (AD-3).
@@ -686,14 +697,17 @@ export function BillingConsole({
     if (personQueryInput !== filters.personQuery) debouncedPersonQuery.run(personQueryInput);
   }
 
-  /** ONE navigation on "Applica" (AD-3) — navigating per `onChange`, as the desktop head does, would remount the console and close the panel under the reader's thumb. */
+  /** Apply all draft changes in one navigation (AD-3). */
   function applyFilterDraft(): void {
     if (filterDraft === null) return;
+    if (panelPeriodInvalid) {
+      panelDateToRef.current?.focus();
+      return;
+    }
     const next = filterDraft;
     if (dismissHistoryLayerIfSameSearch(buildFilterQuery(next), dismissFilterPanel)) return;
     prepareHistoryNavigation();
     setFilterDraft(null);
-    setFilters(next);
     navigate(next, true);
   }
 
@@ -723,7 +737,7 @@ export function BillingConsole({
 
   return (
     <>
-      <div className={`card ${items.length === 0 && !hasActiveFilter ? 'mobile-empty-unfiltered' : ''}`}>
+      <div className={`card ${ledger && items.length === 0 && !hasActiveFilter ? 'mobile-empty-unfiltered' : ''}`}>
         {/* ONE head at every width (AD-2): every control keeps its testid and
             its state. On a phone the two filters ratifica R-15.8a-e moves into
             the "Filtri" panel are hidden here (`.billing-filter-inpanel`) and
@@ -732,7 +746,7 @@ export function BillingConsole({
             difference, and the reason those two cannot be the same elements. */}
         <div className="card-head billing-head">
           <div className="card-title">{labels.table.cardTitle}</div>
-          <span className="card-sub">{tBilling('table.shown', { shown: items.length, total })}</span>
+          {ledger && <span className="card-sub">{tBilling('table.shown', { shown: items.length, total: ledger.total })}</span>}
           <div className="spacer" />
           {/* R-15.8a-j: on the phone these three outcomes are toasts (the phone
               writes never set them — their only triggers, the `.mini-modal`s and
@@ -760,24 +774,33 @@ export function BillingConsole({
               measured): an inline `display` cannot be overridden by a media
               query, and the phone head has to hide it. Same move `.registry-
               search` needed in 15.5 and `.logbook-filter-range` in 15.6. */}
-          <div className="filter-date-range billing-filter-range billing-filter-inpanel" title={`${labels.filters.dateFrom} – ${labels.filters.dateTo}`}>
-            <DateInput
-              inline
-              style={{ width: 'auto', fontSize: 12 }}
-              value={filters.dateFrom}
-              onChange={(event) => handleFilterChange({ dateFrom: event.target.value })}
-              data-testid="billing-filter-date-from"
-              aria-label={labels.filters.dateFrom}
-            />
-            <span style={{ color: 'var(--ink-3)', fontSize: 12 }}>–</span>
-            <DateInput
-              inline
-              style={{ width: 'auto', fontSize: 12 }}
-              value={filters.dateTo}
-              onChange={(event) => handleFilterChange({ dateTo: event.target.value })}
-              data-testid="billing-filter-date-to"
-              aria-label={labels.filters.dateTo}
-            />
+          <div className="billing-filter-inpanel">
+            <div className="filter-date-range billing-filter-range" title={`${labels.filters.dateFrom} – ${labels.filters.dateTo}`}>
+              <DateInput
+                inline
+                style={{ width: 'auto', fontSize: 12 }}
+                value={desktopPeriod.dateFrom}
+                onChange={(event) => handleDateChange('dateFrom', event.target.value)}
+                data-testid="billing-filter-date-from"
+                aria-label={labels.filters.dateFrom}
+                aria-invalid={invalidPeriod ? true : undefined}
+                aria-describedby={invalidPeriod ? 'billing-period-error' : undefined}
+              />
+              <span style={{ color: 'var(--ink-3)', fontSize: 12 }}>–</span>
+              <DateInput
+                inline
+                style={{ width: 'auto', fontSize: 12 }}
+                value={desktopPeriod.dateTo}
+                onChange={(event) => handleDateChange('dateTo', event.target.value)}
+                data-testid="billing-filter-date-to"
+                aria-label={labels.filters.dateTo}
+                aria-invalid={invalidPeriod ? true : undefined}
+                aria-describedby={invalidPeriod ? 'billing-period-error' : undefined}
+              />
+            </div>
+            {invalidPeriod ? (
+              <p id="billing-period-error" className="fld-error" role="alert">{dateErrorText(invalidPeriod)}</p>
+            ) : null}
           </div>
           {/* Tipo does NOT move into the panel: on the phone it is the chip
               strip below (R-15.8a-e), so the select is simply hidden — through a
@@ -854,19 +877,32 @@ export function BillingConsole({
           <button type="button" className="btn billing-filters-trigger" onClick={openFilterPanel} data-testid="mobile-billing-filters-button">
             {panelActiveCount === 0 ? labels.mobile.filters : labels.mobile.filtersCount.replace('{count}', String(panelActiveCount))}
           </button>
-          <ExportMenu label={labels.exportMenu.label} pdfLabel={labels.exportMenu.pdfLabel} pdfHref={cashReportPdfHref} xlsLabel={labels.exportMenu.xlsLabel} xlsHref={exportHref} mobileMoreLabel={labels.mobile.moreActions} />
+          {ledger && exportQuery && (
+            <ExportMenu
+              label={labels.exportMenu.label}
+              pdfLabel={labels.exportMenu.pdfLabel}
+              pdfHref={`/api/v1/transactions/export/pdf?${exportQuery}`}
+              pdfUnavailable={ledger.total > PDF_EXPORT_MAX_ROWS ? tBilling('exportMenu.tooManyRows', { format: 'PDF', max: PDF_EXPORT_MAX_ROWS }) : undefined}
+              xlsLabel={labels.exportMenu.xlsLabel}
+              xlsHref={`/api/v1/transactions/export/xlsx?${exportQuery}`}
+              xlsUnavailable={ledger.total > EXPORT_MAX_ROWS ? tBilling('exportMenu.tooManyRows', { format: 'Excel', max: EXPORT_MAX_ROWS }) : undefined}
+              mobileMoreLabel={labels.mobile.moreActions}
+            />
+          )}
           <button type="button" className="btn primary" onClick={() => setEditorOpen(true)} data-testid="billing-new-transaction-button">
             <Icon.plus /> {labels.newTransaction}
           </button>
         </div>
 
-        {items.length === 0 ? (
+        {status === 'pending' && <p className="card-body" role="status">{tBilling('ledgerLoading')}</p>}
+        {status === 'error' && <p className="card-body fld-error" role="alert">{tBilling('ledgerError')}</p>}
+        {ledger === null ? null : items.length === 0 ? (
           <p className="card-body billing-desktop-body" data-testid="billing-empty">
             {labels.table.empty}
           </p>
         ) : (
           <div className="students billing-desktop-body">
-            <div className="student-row header" style={{ gridTemplateColumns: COLS }}>
+            <div className="student-row header">
               <div>{labels.table.date}</div>
               <div>{labels.table.pilot}</div>
               <div>{labels.table.type}</div>
@@ -883,7 +919,7 @@ export function BillingConsole({
               // Review F7: club perspective for BOTH Entrate/Uscite columns, shared with the xlsx export — never `row.amountCents` directly.
               const clubAmountCents = ledgerClubAmountCents(row);
               return (
-                <div key={row.id} className="student-row" data-testid="transaction-row" style={{ gridTemplateColumns: COLS }}>
+                <div key={row.id} className="student-row" data-testid="transaction-row">
                   <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-2)' }}>
                     {formatDateOnly(row.date, moneyLocale)}
                   </div>
@@ -960,7 +996,7 @@ export function BillingConsole({
             (comportamento 9). */}
         <div className="billing-mobile">
           <div className="mobile-chip-strip" data-testid="mobile-billing-booktype-chips">
-            <Link
+            <BillingLedgerLink
               href={bookTypeChipHref('')}
               locale={locale as AppLocale}
               className={`btn ${filters.bookType === '' ? 'primary' : ''}`}
@@ -968,9 +1004,9 @@ export function BillingConsole({
               data-testid="mobile-billing-booktype-chip-all"
             >
               {labels.mobile.bookTypeAll}
-            </Link>
+            </BillingLedgerLink>
             {BOOK_TYPES.map((bookType) => (
-              <Link
+              <BillingLedgerLink
                 key={bookType}
                 href={bookTypeChipHref(bookType)}
                 locale={locale as AppLocale}
@@ -979,10 +1015,10 @@ export function BillingConsole({
                 data-testid={`mobile-billing-booktype-chip-${bookType}`}
               >
                 {labels.table.bookTypes[bookType]}
-              </Link>
+              </BillingLedgerLink>
             ))}
             {filters.unattributed ? (
-              <Link
+              <BillingLedgerLink
                 href={unattributedChipHref()}
                 locale={locale as AppLocale}
                 className="btn primary"
@@ -990,12 +1026,14 @@ export function BillingConsole({
                 data-testid="mobile-billing-unattributed-chip"
               >
                 {labels.mobile.unattributedChip}
-              </Link>
+              </BillingLedgerLink>
             ) : null}
           </div>
 
           <div data-testid="mobile-billing-list">
-            {items.length === 0 ? (
+            {ledger === null ? (
+              status === 'invalid' ? <p className="fld-error">{dateErrorText(filters)}</p> : null
+            ) : items.length === 0 ? (
               <div className="mobile-empty-state">
                 <p className="mobile-card-empty" data-testid="mobile-billing-empty">{hasActiveFilter ? tEmpty('filtered') : labels.mobile.empty}</p>
                 {hasActiveFilter ? <button type="button" className="btn" onClick={() => handleReset()} data-testid="mobile-billing-clear-filters">{tEmpty('clearFilters')}</button> : null}
@@ -1057,27 +1095,27 @@ export function BillingConsole({
 
         {totalPages > 1 ? (
           <div className="card-body registry-pagination" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 16 }}>
-            <Link
+            <BillingLedgerLink
               href={pageHref(page - 1)}
               locale={locale as AppLocale}
-              aria-disabled={page <= 1}
+              aria-disabled={status === 'pending' || page <= 1}
               data-testid="billing-page-prev"
               className="btn"
             >
               {labels.pagination.prev}
-            </Link>
+            </BillingLedgerLink>
             <span className="mono" data-testid="billing-pagination-status">
-              {page} / {totalPages}
+              {status === 'pending' ? '…' : `${page} / ${totalPages}`}
             </span>
-            <Link
+            <BillingLedgerLink
               href={pageHref(page + 1)}
               locale={locale as AppLocale}
-              aria-disabled={page >= totalPages}
+              aria-disabled={status === 'pending' || page >= totalPages}
               data-testid="billing-page-next"
               className="btn"
             >
               {labels.pagination.next}
-            </Link>
+            </BillingLedgerLink>
           </div>
         ) : null}
       </div>
@@ -1097,6 +1135,14 @@ export function BillingConsole({
             <span className="card-sub">{tBilling('byCategory.sub', { month: formatMonthYear(new Date(snapshot.asOf), moneyLocale) })}</span>
           </div>
           <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {cashReportPdfHref && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                <a className="btn billing-cash-report-link" data-testid="billing-cash-report-pdf" href={cashReportPdfHref} target="_blank" rel="noopener noreferrer" aria-describedby="billing-cash-report-period">
+                  {tBilling('byCategory.reportPdf')}
+                </a>
+                <span className="card-sub" id="billing-cash-report-period">{formatDateOnly(reportPeriod.from, moneyLocale)} – {formatDateOnly(reportPeriod.to, moneyLocale)}</span>
+              </div>
+            )}
             {byCategory.length === 0 ? (
               <p style={{ fontSize: 12.5, color: 'var(--ink-3)' }} data-testid="billing-by-category-empty">
                 {labels.byCategory.empty}
@@ -1330,7 +1376,6 @@ export function BillingConsole({
                   if (dismissHistoryLayerIfSameSearch({}, () => {
                     debouncedPersonQuery.cancel();
                     setFilterDraft(null);
-                    setFilters({ dateFrom: '', dateTo: '', bookType: '', categoryId: '', personQuery: '', unattributed: false });
                     setPersonQueryInput('');
                   })) return;
                   prepareHistoryNavigation();
@@ -1356,6 +1401,8 @@ export function BillingConsole({
               <DateInput
                 id="billing-filter-date-from-mobile"
                 value={filterDraft.dateFrom}
+                aria-invalid={panelPeriodInvalid || undefined}
+                aria-describedby={panelPeriodInvalid ? 'billing-period-error-mobile' : undefined}
                 onChange={(event) => setFilterDraft({ ...filterDraft, dateFrom: event.target.value })}
                 data-testid="billing-filter-date-from-mobile"
               />
@@ -1367,9 +1414,15 @@ export function BillingConsole({
               <DateInput
                 id="billing-filter-date-to-mobile"
                 value={filterDraft.dateTo}
+                ref={panelDateToRef}
+                aria-invalid={panelPeriodInvalid || undefined}
+                aria-describedby={panelPeriodInvalid ? 'billing-period-error-mobile' : undefined}
                 onChange={(event) => setFilterDraft({ ...filterDraft, dateTo: event.target.value })}
                 data-testid="billing-filter-date-to-mobile"
               />
+              {panelPeriodInvalid ? (
+                <p id="billing-period-error-mobile" className="fld-error" role="alert">{dateErrorText(filterDraft)}</p>
+              ) : null}
             </div>
             <div className="fld">
               <label className="fld-label" htmlFor="billing-filter-category-mobile">

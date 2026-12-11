@@ -1,3 +1,4 @@
+import { isHostedDemo } from '@/lib/private-demo.mjs';
 import createIntlMiddleware from 'next-intl/middleware';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getToken } from 'next-auth/jwt';
@@ -82,6 +83,9 @@ function unauthenticatedApiResponse(): NextResponse {
  * `next start` in both topologies (review TD-4; dev Debug Log for http).
  */
 export default async function proxy(req: NextRequest) {
+  if (isHostedDemo(process.env) && req.nextUrl.origin !== env.APP_URL) {
+    return new NextResponse(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  }
   const { pathname } = req.nextUrl;
 
   if (pathname.startsWith(AUTH_API_PREFIX)) {

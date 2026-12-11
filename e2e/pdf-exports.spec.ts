@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { ensureValidSeedExpiries } from './helpers';
@@ -67,7 +68,7 @@ async function createAircraftWithRate(page: Page, priceCents: number): Promise<{
 
 async function createPilotPerson(page: Page, tag: string): Promise<{ personId: string; firstName: string; lastName: string }> {
   const suffix = uniqueSuffix();
-  const firstName = 'PdfExport';
+  const firstName = 'Giovanni';
   const lastName = `${tag}-${suffix}`;
 
   const personResponse = await page.request.post('/api/v1/people', { data: { firstName, lastName } });
@@ -99,7 +100,7 @@ async function registerFlight(
   const takeoffAt = `${flightDate}T10:00:00.000Z`;
   const landingAt = new Date(new Date(takeoffAt).getTime() + minutes * 60_000).toISOString();
   const response = await page.request.post('/api/v1/flights', {
-    data: { ...rest, departureAirfield: 'Base Airfield', arrivalAirfield: 'Base Airfield', takeoffAt, landingAt, force: true },
+    data: { ...rest, departureAirfield: 'Campo 027', arrivalAirfield: 'Aviosuperficie di collaudo', takeoffAt, landingAt, force: true },
   });
   expect(response.status()).toBe(201);
 }
@@ -199,6 +200,23 @@ test.describe('PDF exports (Story 10.2, FR-40)', () => {
       );
       const body = await response.body();
       expect(body.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+      const pages = execFileSync('pdftotext', ['-raw', '-', '-'], { input: body, encoding: 'utf8' }).trimEnd().split('\f');
+      if (route.filenamePrefix === 'flights') {
+        // The only flight is flown by the pilot, who appears in both the person and PIC cells.
+        const words = pages.join(' ').split(/\s+/);
+        expect(words.filter(word => word === pilot.firstName)).toHaveLength(2);
+        expect(words.join(' ')).toContain('Campo 027 -> Aviosuperficie');
+      }
+      const metadata = execFileSync('pdfinfo', ['-'], { input: body, encoding: 'utf8' });
+      const airfield = metadata.match(/^Subject:\s+(.+)$/m)?.[1];
+      expect(airfield).toBeTruthy();
+      const stationery = process.env.AIRMANAGER_PDF_STATIONERY_JSON;
+      const expected = stationery ? Object.values(JSON.parse(stationery)) as string[] : [airfield!];
+      for (const content of pages) {
+        for (const value of expected) {
+          expect(content.replace(/\s+/g, ' '), route.filenamePrefix).toContain(value.replace(/\s+/g, ' '));
+        }
+      }
     }
   });
 
@@ -233,6 +251,22 @@ test.describe('PDF exports (Story 10.2, FR-40)', () => {
     const exportResponse = await page.request.get(`/api/v1/people/${pilot.personId}/account/pdf`);
     expect(exportResponse.status()).toBe(200);
     expect((await exportResponse.body()).subarray(0, 5).toString('latin1')).toBe('%PDF-');
+  });
+
+  test('the flight PDF prints whole column labels in both languages', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    for (const [locale, expected] of [
+      ['it', 'Data Velivolo Persona Istruttore Tipo Tratta Orari Durata Decolli / Atterraggi PIC Addebito'],
+      ['en', 'Date Aircraft Person Instructor Type Route Times Duration Takeoffs / Landings PIC Charge'],
+    ] as const) {
+      const response = await page.request.get(`/api/v1/flights/pdf?locale=${locale}`);
+      expect(response.status()).toBe(200);
+      const text = execFileSync('pdftotext', ['-raw', '-', '-'], { input: await response.body(), encoding: 'utf8' });
+      for (const sheet of text.trimEnd().split('\f')) {
+        // Line breaks between labels are fine. A break inside a word stays visible as a space.
+        expect(sheet.replace(/\s+/g, ' '), locale).toContain(expected);
+      }
+    }
   });
 
   test('/dashboard/settings redirects a pilot to /dashboard; PUT /api/v1/settings/airfield answers 403 (AC 1)', async ({ page }) => {

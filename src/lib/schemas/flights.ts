@@ -108,6 +108,12 @@ export const registerFlightSchema = z
 
 export type RegisterFlightInput = z.infer<typeof registerFlightSchema>;
 
+/** Optional for existing clients. Editors send the version they originally displayed. */
+export const updateFlightSchema = registerFlightSchema.extend({
+  expectedUpdatedAt: z.iso.datetime().optional(),
+});
+export type UpdateFlightInput = z.infer<typeof updateFlightSchema>;
+
 /**
  * The addebito breakdown carried by every flight (AC 1/2, AD-4). Documentation
  * only, mirroring `flights.service.ts`'s `FlightBreakdown` TS type.
@@ -166,6 +172,7 @@ export const flightListItemSchema = z.object({
   breakdown: flightBreakdownSchema,
   actorEmail: z.string().optional(),
   createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
   /** Story 19.9 (A10) — the silent stamp of a deroga of `REQUIREMENTS_NOT_MET` (`Flight.forcedAt`'s doc-comment), `null` otherwise. API data, never shown in the UI. Same shape as `bookingItemSchema.forcedAt` (story 7.4). */
   forcedAt: z.iso.datetime().nullable(),
 });

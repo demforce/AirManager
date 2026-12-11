@@ -203,12 +203,10 @@ export async function recordTopUp(actor: Actor, personId: string, input: RecordT
     select: { id: true },
   });
   if (!category) {
-    // Not a DomainError: a missing-or-deactivated seed category is an
-    // operational misconfiguration, not something the caller can fix by
-    // retrying with different input — it surfaces as AD-8's generic 500
-    // envelope.
-    throw new Error(
-      `Cash category "${TOP_UP_CASH_CATEGORY_NAME}" is missing or inactive — seed/reactivate it before recording top-ups.`,
+    throw new ConflictError(
+      `Cash category "${TOP_UP_CASH_CATEGORY_NAME}" is missing or inactive.`,
+      undefined,
+      'TOP_UP_CATEGORY_UNAVAILABLE',
     );
   }
 

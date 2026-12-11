@@ -1,3 +1,4 @@
+import { previewBuildProfile } from './src/lib/private-preview-profile.mjs';
 import type { NextConfig } from 'next';
 import createNextIntlPlugin from 'next-intl/plugin';
 
@@ -19,6 +20,8 @@ const contentSecurityPolicy = [
 ].join('; ');
 
 const nextConfig: NextConfig = {
+  // Only the target class is embedded. Connection strings and key material are runtime-only.
+  env: { AIRMANAGER_COMPILED_PREVIEW_PROFILE: previewBuildProfile(process.env) },
   serverExternalPackages: ['pdfkit'],
   outputFileTracingIncludes: {
     '/api/v1/**/pdf': ['./src/server/adapters/pdf/fonts/*'],

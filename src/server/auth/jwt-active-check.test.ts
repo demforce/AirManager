@@ -36,6 +36,14 @@ describe('applyActiveRecheck (story 1.4, AC 2 — mocked time)', () => {
     findUniqueMock.mockReset();
   });
 
+  it.each([{}, { adminPasswordVersion: 0 }])('ends a prior password session on the isolated email database, including rollback', async method => {
+    vi.stubEnv('DATABASE_URL', 'postgresql://test@localhost/airmanager_email_stage');
+    try {
+      expect(await applyActiveRecheck(makeToken({ ...method, lastActiveCheck: 10_000 }), 10_001)).toBeNull();
+      expect(findUniqueMock).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it.each([
     { isActive: true, roles: ['PILOT'], tokenVersion: 2, adminPasswordVersion: 1 },
     { isActive: false, roles: ['ADMIN'], tokenVersion: 2, adminPasswordVersion: 1 },

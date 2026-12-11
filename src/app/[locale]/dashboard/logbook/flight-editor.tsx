@@ -91,6 +91,7 @@ export type FlightEditorLabels = {
     /** Story 19.6 (R-19-d) — the «Senza addebito» `Toggle`'s label, its two state texts and its hint. */
     noCharge: string;
     noChargeModes: { charged: string; noCharge: string };
+    chargeHint: string;
     noChargeHint: string;
     /** Story 14.3, AC 2 — shown as a neutral hint under Tipo volo once a person with only an active student profile is selected (the combobox is also forced/disabled to SCHOOL, see `isStudentOnly`). */
     studentOnlyHint: string;
@@ -591,6 +592,7 @@ export function FlightEditor({
     }
 
     const body = {
+      ...(correctingFlight && { expectedUpdatedAt: correctingFlight.updatedAt }),
       aircraftId,
       personId,
       instructorPersonId: instructorPersonId === '' ? undefined : instructorPersonId,
@@ -659,6 +661,7 @@ export function FlightEditor({
       }
       if (isCorrecting && response.status === 409 && blockedBody?.error?.code === 'FLIGHT_MODIFIED_CONCURRENTLY') {
         setFormError(labels.concurrentEditError);
+        onMutated();
         return;
       }
       if (isCorrecting && response.status === 409) {
@@ -737,6 +740,11 @@ export function FlightEditor({
       } | null;
       if (response.status === 409 && errorBody?.error?.code === 'FLIGHT_OVERLAP') {
         closeRequirementsWithError(overlapMessage(errorBody.error.details));
+        return;
+      }
+      if (isCorrecting && response.status === 409 && errorBody?.error?.code === 'FLIGHT_MODIFIED_CONCURRENTLY') {
+        closeRequirementsWithError(labels.concurrentEditError);
+        onMutated();
         return;
       }
       if (isCorrecting && response.status === 404) {
@@ -948,7 +956,7 @@ export function FlightEditor({
                 onChange={handleNoChargeChange}
                 onText={labels.fields.noChargeModes.noCharge}
                 offText={labels.fields.noChargeModes.charged}
-                hint={labels.fields.noChargeHint}
+                hint={noCharge ? labels.fields.noChargeHint : labels.fields.chargeHint}
               />
             </div>
             <Field label={labels.fields.departure} error={errors.departureAirfield ? labels.requiredField : undefined}>

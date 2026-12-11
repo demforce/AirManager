@@ -29,7 +29,7 @@ import {
 } from './aircraft';
 import { accessSecurityStatusSchema, loginPauseSchema } from './settings';
 import { forgotPasswordSchema, setPasswordSchema } from './auth-tokens';
-import { billingLiveQuerySchema, billingLiveSnapshotSchema } from './billing-live';
+import { billingLedgerPageSchema, billingLedgerQuerySchema, billingLiveQuerySchema, billingLiveSnapshotSchema, filteredTransactionsQuerySchema, visibleTransactionsQuerySchema } from './billing-live';
 import {
   bookingItemSchema,
   bookingListResponseSchema,
@@ -81,6 +81,7 @@ import {
   listFlightsQuerySchema,
   registerFlightResponseSchema,
   registerFlightSchema,
+  updateFlightSchema,
 } from './flights';
 import {
   instructorCompensationDetailSchema,
@@ -282,9 +283,11 @@ registry.register('ReverseCashMovementRequest', reverseCashMovementSchema);
 registry.register('ReclassifyCashMovement', reclassifyCashMovementSchema);
 registry.register('CashReport', cashReportResponseSchema);
 registry.register('BillingLiveSnapshot', billingLiveSnapshotSchema);
+registry.register('BillingLedgerPage', billingLedgerPageSchema);
 registry.register('RequirementFailure', requirementFailureSchema);
 const requirementsNotMetDetailsRef = registry.register('RequirementsNotMetDetails', requirementsNotMetDetailsSchema);
 registry.register('RegisterFlightRequest', registerFlightSchema);
+registry.register('UpdateFlightRequest', updateFlightSchema);
 registry.register('RegisterFlightResponse', registerFlightResponseSchema);
 registry.register('FlightList', flightListResponseSchema);
 registry.register('User', userListItemSchema);
@@ -342,6 +345,7 @@ const ERROR_DESCRIPTIONS: Record<number, string> = {
   404: 'The requested resource does not exist.',
   409: 'The request conflicts with the current state of the resource.',
   422: 'Validation failed (Zod schema or domain-level).',
+  429: 'The request limit has been reached.',
 };
 
 /**
@@ -350,7 +354,7 @@ const ERROR_DESCRIPTIONS: Record<number, string> = {
  * story 1.3 review F2: even unmapped errors now have a documented,
  * leak-free envelope).
  */
-function errorResponses(...statuses: Array<401 | 403 | 404 | 409 | 422>): Record<number, ResponseConfig> {
+function errorResponses(...statuses: Array<401 | 403 | 404 | 409 | 422 | 429>): Record<number, ResponseConfig> {
   const responses: Record<number, ResponseConfig> = {
     500: { description: 'Unexpected server error (AD-8 `INTERNAL_ERROR`).', content: jsonContent(errorEnvelopeSchema) },
   };
@@ -944,6 +948,50 @@ registry.registerPath({
 
 registry.registerPath({
   method: 'get',
+  path: '/api/v1/billing-ledger',
+  summary: 'Read the filtered transaction page shown in Billing',
+  description: 'Requires finance.manage. The page size is fixed at 20. Returns the effective page and an ordered fingerprint for exporting the displayed rows.',
+  tags: ['Billing'],
+  security,
+  request: { query: billingLedgerQuerySchema },
+  responses: {
+    200: { description: 'The visible ledger page.', content: jsonContent(billingLedgerPageSchema) },
+    ...errorResponses(401, 403, 422),
+  },
+});
+
+for (const format of ['pdf', 'xlsx'] as const) {
+  registry.registerPath({
+    method: 'get',
+    path: `/api/v1/transactions/export/${format}`,
+    summary: `Export every filtered Billing transaction as ${format.toUpperCase()}`,
+    description: `Requires finance.manage. Uses ledger order across both sources and inclusive value dates. Above ${format === 'pdf' ? '5,000' : '10,000'} rows, returns 422 EXPORT_TOO_LARGE.`,
+    tags: ['Billing'],
+    security,
+    request: { query: filteredTransactionsQuerySchema },
+    responses: {
+      200: { description: 'All transactions for the applied filters.', content: format === 'pdf' ? pdfContent() : xlsxContent() },
+      ...errorResponses(401, 403, 422),
+    },
+  });
+  registry.registerPath({
+    method: 'get',
+    path: `/api/v1/transactions/visible/${format}`,
+    summary: `Download the displayed Billing page as ${format.toUpperCase()}`,
+    description: 'Reads the same ordered ledger page under finance.manage. If the rows differ from the supplied fingerprint, refresh the Billing page before downloading.',
+    tags: ['Billing'],
+    security,
+    request: { query: visibleTransactionsQuerySchema },
+    responses: {
+      200: { description: 'The visible transaction page.', content: format === 'pdf' ? pdfContent() : xlsxContent() },
+      409: { description: 'The visible page changed.', content: { 'text/plain': { schema: { type: 'string' } } } },
+      ...errorResponses(401, 403, 422),
+    },
+  });
+}
+
+registry.registerPath({
+  method: 'get',
   path: '/api/v1/transactions',
   summary: 'List the unified billing ledger — AccountMovement ∪ CashMovement (paginated, filterable)',
   description:
@@ -953,7 +1001,7 @@ registry.registerPath({
   request: { query: listTransactionsQuerySchema },
   responses: {
     200: {
-      description: 'A page of ledger rows, or (`?format=xlsx`) the same rows as an Excel workbook (story 10.1).',
+      description: 'A page of ledger rows, or (`?format=xlsx`) every filtered row within the export limit.',
       content: { ...jsonContent(transactionListResponseSchema), ...xlsxContent() },
     },
     ...errorResponses(401, 403, 422),
@@ -1030,10 +1078,10 @@ registry.registerPath({
   path: '/api/v1/flights/{id}',
   summary: 'Edit a flight in place, together with its charge (FR-16, R-19-c)',
   description:
-    'Story 19.6 (R-19-c) — FULL replacement with the `POST /api/v1/flights` body: in one transaction the SAME flight (same `id`) and its SAME `FLIGHT_CHARGE` movement are rewritten (amount = -(new total), account of the new person, regenerated description, value date = the new `flightDate`) — nothing is created, nothing is reversed. The new data goes through every 404/422 of the registration — `REQUIREMENTS_NOT_MET` and its `force` deroga (`requirements.force`, 403 otherwise) included — with the exemptions keyed on the flight\'s own recorded data: its type (R-14.3-a), its person/instructor/date for the documents and the membership fee (R-14.4-b), its aircraft for the out-of-service requirement (AOG-1a), its person/date when it already was a solo for the currency (which never counts the edited flight itself) and, with the person unchanged, its `aircraftPriceCategory` (Q-19.3-b, at the rate in effect on the new `flightDate`). The balance is ALWAYS re-checked (story 19.9, Q-19.9-b), crediting back the flight\'s current charge when the person is unchanged — and judged again under the account lock, as on the registration. The silent `forcedAt` stamp is rewritten only when this edit derogates; otherwise the stamp already on the flight stays. An omitted `noCharge` turns the flag OFF (full replacement). 409 `FLIGHT_OVERLAP` when the new interval overlaps ANOTHER flight on the new aircraft (this flight is excluded; same `details` as the registration; nothing is written); 409 `FLIGHT_MODIFIED_CONCURRENTLY` when another edit of the same flight was saved between this request\'s read of the flight and its write (nothing is written: reload the flight and retry); 409 `CONFLICT` when a manual adjustment recorded before review 19.6 F1 points at the flight\'s charge (the books were settled by hand — a new one is refused with 422, see `POST /api/v1/people/{id}/account/adjustments`); 404 when the flight does not exist (or was deleted concurrently). The negative-balance alert follows the registration\'s rule on the new person\'s balance before and after the edit. No `Idempotency-Key`: a second identical `PUT` rewrites the same values. Requires `flights.manage`.',
+    'Story 19.6 (R-19-c) — FULL replacement with the `POST /api/v1/flights` body: in one transaction the SAME flight (same `id`) and its SAME `FLIGHT_CHARGE` movement are rewritten (amount = -(new total), account of the new person, regenerated description, value date = the new `flightDate`) — nothing is created, nothing is reversed. The new data goes through every 404/422 of the registration — `REQUIREMENTS_NOT_MET` and its `force` deroga (`requirements.force`, 403 otherwise) included — with the exemptions keyed on the flight\'s own recorded data: its type (R-14.3-a), its person/instructor/date for the documents and the membership fee (R-14.4-b), its aircraft for the out-of-service requirement (AOG-1a), its person/date when it already was a solo for the currency (which never counts the edited flight itself) and, with the person unchanged, its `aircraftPriceCategory` (Q-19.3-b, at the rate in effect on the new `flightDate`). The balance is ALWAYS re-checked (story 19.9, Q-19.9-b), crediting back the flight\'s current charge when the person is unchanged — and judged again under the account lock, as on the registration. The silent `forcedAt` stamp is rewritten only when this edit derogates; otherwise the stamp already on the flight stays. An omitted `noCharge` turns the flag OFF (full replacement). 409 `FLIGHT_OVERLAP` when the new interval overlaps ANOTHER flight on the new aircraft (this flight is excluded; same `details` as the registration; nothing is written); 409 `FLIGHT_MODIFIED_CONCURRENTLY` when the supplied `expectedUpdatedAt` no longer matches, or another edit of the same flight was saved between this request\'s read of the flight and its write (nothing is written: reload the flight and retry); 409 `CONFLICT` when a manual adjustment recorded before review 19.6 F1 points at the flight\'s charge (the books were settled by hand — a new one is refused with 422, see `POST /api/v1/people/{id}/account/adjustments`); 404 when the flight does not exist (or was deleted concurrently). The negative-balance alert follows the registration\'s rule on the new person\'s balance before and after the edit. No `Idempotency-Key`: a repeated versioned `PUT` preserves the first write and returns the concurrency conflict. Requires `flights.manage`.',
   tags: ['Flights'],
   security,
-  request: { params: flightIdParams, body: { content: jsonContent(registerFlightSchema), required: true } },
+  request: { params: flightIdParams, body: { content: jsonContent(updateFlightSchema), required: true } },
   responses: {
     200: { description: 'The edited flight (same id), plus the refreshed account overview of its person.', content: jsonContent(registerFlightResponseSchema) },
     ...requirementsErrorResponses(401, 403, 404, 409),
@@ -1761,9 +1809,16 @@ registry.registerPath({
 });
 
 registry.registerPath({
-  method: 'post', path: '/api/v1/settings/smtp/test-email', summary: 'Test SMTP using the saved club contact',
-  description: 'sent is true only after the final SMTP confirmation. A missing confirmation is uncertain.', tags: ['Settings'], security,
-  responses: { 200: { description: 'Normalized observation for this manual test.', content: jsonContent(testEmailResultSchema) }, ...errorResponses(401,403,409,422) },
+  method: 'post', path: '/api/v1/settings/smtp/test-email', summary: 'Send a manual test email',
+  description: 'Normally uses saved SMTP and club contact. In the closed Preview, an explicitly enabled admin test requires the exact same origin and an Idempotency-Key (v4 UUID) per click, accepts no body or query, and uses only the server-configured recipient. Acceptance is a transport observation.',
+  tags: ['Settings'], security,
+  request: { headers: z.object({ 'Idempotency-Key': z.uuidv4().optional() }) },
+  responses: {
+    200: { description: 'Result from the configured test transport.', content: jsonContent(z.union([
+      testEmailResultSchema, z.object({ outcome: z.enum(['ACCEPTED', 'REJECTED', 'UNCERTAIN']) }),
+    ])) },
+    ...errorResponses(401, 403, 409, 422, 429),
+  },
 });
 
 registry.registerPath({

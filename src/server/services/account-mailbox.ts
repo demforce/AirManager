@@ -1,3 +1,5 @@
+import { readResendAccessConfig } from '@/lib/resend-access.mjs';
+import { firstStageAdminId, stageEnrollment } from '@/server/auth/staged-enrollment';
 import { Prisma } from '@/generated/prisma/client';
 import { singleMailbox } from '@/lib/schemas/email-trial';
 import { emailTrialEnabled } from '@/server/auth/email-trial-policy';
@@ -35,23 +37,28 @@ export async function accountMailboxUncontested(db: Db, userId: string, email: s
 }
 
 // Uses the persisted association, including archived contacts in the collision check.
-export async function candidateMailboxAvailable(db: Db, userId: string, personId: string | null, email: string) {
+export async function candidateMailboxAvailable(db: Db, userId: string | null, personId: string | null, email: string) {
   const [row] = await db.$queryRaw<{ available: boolean }[]>`
     SELECT NOT ${otherOwner(Prisma.sql`${email}::text`, Prisma.sql`${userId}::text`, Prisma.sql`${personId}::text`)} AS available`;
   return row.available;
 }
 
-// Only identity writers in the isolated trial take this lock; never held for mail.
+// Serializes trial mailbox writers and admin membership changes. Never held for mail.
 export async function lockMailboxWrites(tx: Db) {
   await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(19021, 4)`;
 }
 
-export async function assertContactAvailable(tx: Db, email: string, personId: string | null) {
+export async function assertContactAvailable(tx: Db, email: string, personId: string | null, stagedOnly = false) {
+  const stagedAddress = stagedOnly ? readResendAccessConfig()?.to : undefined;
   const [other] = await tx.$queryRaw<{ taken: boolean }[]>`
     SELECT EXISTS (
       SELECT 1 FROM "User" u
       WHERE (u."personId" IS NULL OR u."personId" IS DISTINCT FROM ${personId})
         AND ${sameMailbox(Prisma.sql`u.email`, Prisma.sql`${email}::text`)}
+        ${stagedOnly ? Prisma.sql`AND (u.id = ${firstStageAdminId} OR EXISTS (SELECT 1 FROM "CredentialMail" m WHERE m."userId" = u.id
+          AND m.purpose = 'VERIFY_EMAIL' AND m."operatorId" IS NULL AND m."actionKey" = ${stageEnrollment.actionKey})
+          ${stagedAddress ? Prisma.sql`OR (u.email = ${stagedAddress} AND EXISTS (SELECT 1 FROM "EmailVerification" v
+            WHERE v."userId" = u.id AND v.email = u.email AND v."verifiedAt" IS NOT NULL))` : Prisma.empty})` : Prisma.empty}
     ) AS taken`;
   if (other.taken) throw new ConflictError('Email already belongs to another account.');
 }

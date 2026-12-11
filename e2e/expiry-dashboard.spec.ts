@@ -1,3 +1,4 @@
+import { registryFilterResponse } from './registry-filter-response';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { addDaysIso, todayRome } from './helpers';
@@ -213,6 +214,7 @@ test.describe('Scadenze registry: AirOps registry, stat cards, segmented window,
     await loginExpectingDashboard(page, ADMIN_EMAIL);
 
     const type = await createExpiryType(page, 'ALL');
+    const unrelatedType = await createExpiryType(page);
     const personA = uniquePerson('FiltroA');
     const personB = uniquePerson('FiltroB');
     const personAId = await createPilotPerson(page, personA);
@@ -223,11 +225,33 @@ test.describe('Scadenze registry: AirOps registry, stat cards, segmented window,
     await page.goto(`/it/dashboard/expiries?window=all&expiryTypeId=${type.id}`);
     await expect(page.getByTestId('scadenze-row')).toHaveCount(2);
 
-    await page.getByTestId('scadenze-filter-pilot').fill(personA.lastName);
+    const update = await registryFilterResponse(page,
+      url => url.pathname.endsWith('/expiries') && url.searchParams.get('personQuery') === personA.lastName,
+      () => page.getByTestId('scadenze-filter-pilot').fill(personA.lastName),
+    );
     await expect(page).toHaveURL(new RegExp(`personQuery=${encodeURIComponent(personA.lastName)}`));
     const rows = page.getByTestId('scadenze-row');
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toContainText(personA.lastName);
+    await expect(page.getByTestId('mobile-scadenze-window-chip-all').locator('.mobile-window-count')).toHaveText('1');
+    expect(update).not.toContain(unrelatedType.id);
+
+  });
+
+  test('a subsequent filter uses the newly created type and current global counts', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    const person = uniquePerson('Filtri');
+    const personId = await createPilotPerson(page, person);
+    await page.goto('/it/dashboard/expiries?window=all');
+    const before = Number(await page.getByTestId('scadenze-stat-expired').locator('.kpi-value').textContent());
+    const created = await createExpiryType(page);
+    await registerExpiry(page, { personId, expiryTypeId: created.id, expiresAt: addDaysRome(-1) });
+    await page.getByTestId('scadenze-filter-pilot').fill(person.lastName);
+    await expect(page.getByTestId('scadenze-row')).toHaveCount(1);
+    await expect(page.getByTestId('scadenze-row')).toContainText(created.name);
+    await expect(page.getByTestId('scadenze-filter-type').locator('option', { hasText: created.name })).toHaveCount(1);
+    await expect(page.getByTestId('scadenze-filter-pilot')).toBeFocused();
+    await expect.poll(async () => Number(await page.getByTestId('scadenze-stat-expired').locator('.kpi-value').textContent())).toBeGreaterThan(before);
   });
 
   test('expiryTypeId filter for an id that does not exist yields an empty page (a filter, never a lookup)', async ({ page }) => {

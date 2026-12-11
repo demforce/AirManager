@@ -14,6 +14,9 @@
     "empty": "Nessun risultato.",
     "failed": "Ricerca non riuscita. Riprova."
   },
+  "CashTopUp": {
+    "categoryUnavailable": "Ricarica non registrata. In Impostazioni → Categorie di cassa, crea o riattiva la categoria «Ricariche», salva e poi registra la ricarica."
+  },
   "IdempotentSubmission": {
     "inProgress": "Operazione in corso. Attendi qualche secondo, poi riprova senza cambiare i dati.",
     "uncertain": "Non è arrivata la conferma. L’operazione potrebbe essere già stata registrata. Riprova senza cambiare i dati per verificarne l’esito.",
@@ -144,7 +147,12 @@
       "verify": "Conferma indirizzo",
       "verifyAdmin": "Conferma indirizzo e imposta password",
       "passwordTooLong": "La password è troppo lunga. Scegli una password più corta.",
+      "adminVerifiedStaging": "Indirizzo verificato. Per accedere richiedi un link via email.",
+      "adminVerifiedEmergency": "Indirizzo verificato. Puoi accedere via email. La password amministrativa è riservata alle indisponibilità accertate del servizio di invio.",
       "adminVerified": "Indirizzo verificato. La tua password è impostata. Puoi accedere via email o usare l’accesso amministratori con password.",
+      "first-loginTitle": "Primo accesso amministratore",
+      "first-loginHelp": "Inserisci l’indirizzo a cui hai ricevuto il link e scegli la tua password personale.",
+      "first-login": "Conferma e accedi",
       "loginTitle": "Conferma l’accesso",
       "loginHelp": "Inserisci l’indirizzo a cui hai ricevuto il link e conferma per entrare.",
       "login": "Conferma e accedi",
@@ -1138,6 +1146,7 @@
           "charged": "Addebito normale",
           "noCharge": "Senza addebito"
         },
+        "chargeHint": "Il costo del volo viene addebitato in base alle tariffe applicabili.",
         "noChargeHint": "Il volo non viene addebitato: in estratto conto compare a 0 €. Il compenso dell'istruttore matura comunque.",
         "studentOnlyHint": "Allievo senza brevetto: il tipo di volo è sempre Scuola.",
         "studentOnlyCorrectionHint": "Questa persona ha oggi solo il profilo allievo. Il volo è registrato come {type}: puoi lasciarlo invariato o passarlo a Scuola.",
@@ -1664,6 +1673,16 @@
     "smtp": {
       "title": "Email (SMTP)",
       "sub": "Posta in uscita per inviti, promemoria e avvisi",
+      "previewTest": {
+        "destination": "In questa Preview la prova viene inviata solo alla Gmail configurata sul server. Una prova ogni 15 minuti. Lo storico qui sotto riguarda SMTP.",
+        "disabled": "La prova manuale della posta è disattivata in questa Preview.",
+        "clubContact": "Recapito del club. La prova in Preview usa un destinatario fisso separato.",
+        "ACCEPTED": "Resend ha accettato l’email di prova. Controlla la casella configurata per confermare la ricezione.",
+        "REJECTED": "Resend ha rifiutato l’email di prova.",
+        "UNCERTAIN": "L’accettazione è incerta. Controlla la casella configurata prima di richiedere un’altra prova.",
+        "limited": "È già stata richiesta una prova negli ultimi 15 minuti. Attendi che trascorra questo intervallo.",
+        "unavailable": "La prova manuale della posta non è disponibile."
+      },
       "testEmail": "Invia email di prova",
       "testEmailSent": "Email di prova inviata.",
       "testEmailFailed": "Impossibile inviare l'email di prova. Controlla la configurazione SMTP.",
@@ -1952,6 +1971,8 @@
   },
   "BillingPage": {
     "title": "Contabilità",
+    "ledgerLoading": "Caricamento delle transazioni…",
+    "ledgerError": "Impossibile caricare le transazioni. Ricarica la pagina per riprovare.",
     "refreshError": "Operazione registrata, ma i dati non si sono aggiornati. Ricarica la pagina.",
     "sub": "{count, plural, one {# transazione} other {# transazioni}} · {period}",
     "periodAll": "storico completo",
@@ -2018,6 +2039,7 @@
       "noResultImpact": "non incide sul risultato"
     },
     "filters": {
+      "invalidDate": "Inserisci una data valida o azzera i filtri.",
       "dateFrom": "Dal",
       "dateTo": "Al",
       "bookType": "Tipo",
@@ -2033,9 +2055,12 @@
     "exportMenu": {
       "label": "Esporta",
       "xlsLabel": "Transazioni (Excel)",
-      "pdfLabel": "Report di cassa (PDF)"
+      "pdfLabel": "Transazioni (PDF)",
+      "tooManyRows": "Il limite per {format} è di {max, number} righe. Restringi i filtri per esportare le transazioni.",
+      "stale": "Le transazioni visualizzate sono cambiate. Torna a Contabilità, aggiorna la tabella e scegli di nuovo Esporta."
     },
     "byCategory": {
+      "reportPdf": "Report di cassa (PDF)",
       "title": "Cassa per categoria",
       "sub": "{month}",
       "empty": "Nessun movimento registrato questo mese.",
@@ -2192,6 +2217,8 @@
       "fleetUtilization": "Utilizzo flotta"
     },
     "charts": {
+      "monthlyData": "Dati mensili",
+      "month": "Mese",
       "revenue": {
         "title": "Ricavi maturati",
         "sub": "{count, plural, one {ultimo mese} other {ultimi # mesi}} · €"

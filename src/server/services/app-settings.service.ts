@@ -34,7 +34,7 @@ import { prisma } from '@/server/db/prisma';
  * plus its core, so the single routes behave exactly as before.
  */
 
-const AIRFIELD_NAME_KEY = 'airfield.name';
+export const AIRFIELD_NAME_KEY = 'airfield.name';
 const AIRFIELD_ICAO_KEY = 'airfield.icao';
 const AIRFIELD_CONTACT_EMAIL_KEY = 'airfield.contactEmail';
 
@@ -46,7 +46,7 @@ async function upsertSettings(client: Prisma.TransactionClient, entries: Array<[
 }
 
 /** Fresh-install default (story 10.2, AC 1) — no admin has configured branding yet. */
-const DEFAULT_AIRFIELD_NAME = 'AirManager';
+export const DEFAULT_AIRFIELD_NAME = 'AirManager';
 
 /** `recordCashMovement`'s own `amountCents` bound (AD-2, `.max(2_147_483_647)` at the Zod boundary) — the `Int` ceiling every stored cents setting is capped at, kept as a local const rather than importing across the schema layer for one integer. */
 const MAX_STORED_CENTS = 2_147_483_647;
@@ -273,7 +273,12 @@ export async function writeSmtpSettingsCore(tx: Prisma.TransactionClient, input:
     entries.push([SMTP_PASS_KEY, encryptSecret(input.pass)]);
   }
 
+  // The revision trigger stores its "probe immediately" clock in a UTC timestamp without time zone.
+  // Keep its distinct-value check and locks, and restore the caller's zone before other settings are saved.
+  const [{ zone }] = await tx.$queryRaw<{ zone: string }[]>`SELECT current_setting('TimeZone') AS zone`;
+  if (zone !== 'UTC') await tx.$executeRaw`SET LOCAL TIME ZONE 'UTC'`;
   await upsertSettings(tx, entries);
+  if (zone !== 'UTC') await tx.$queryRaw`SELECT set_config('TimeZone', ${zone}, true)`;
 }
 
 /**

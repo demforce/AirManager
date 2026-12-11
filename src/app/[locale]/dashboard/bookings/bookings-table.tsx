@@ -696,21 +696,15 @@ export function BookingsTable({
         ) : null}
       </div>
 
-      <div className="students bookings-desktop-body">
-        <div className="student-row header" style={{ gridTemplateColumns: cols }}>
-          <div>{labels.table.pilot}</div>
-          <div>{labels.table.startsAt}</div>
-          <div>{labels.table.endsAt}</div>
-          <div>{labels.table.aircraft}</div>
-          <div>{labels.table.status}</div>
-          <div>{labels.table.actions}</div>
+      <div className="students bookings-desktop-body" role="table" aria-label={labels.cardTitle}>
+        <div role="row" className="student-row header" style={{ gridTemplateColumns: cols }}>
+          <div role="columnheader">{labels.table.pilot}</div>
+          <div role="columnheader">{labels.table.startsAt}</div>
+          <div role="columnheader">{labels.table.endsAt}</div>
+          <div role="columnheader">{labels.table.aircraft}</div>
+          <div role="columnheader">{labels.table.status}</div>
+          <div role="columnheader">{labels.table.actions}</div>
         </div>
-
-        {items.length === 0 ? (
-          <p style={{ marginTop: 16, fontSize: 14, lineHeight: '20px', padding: '12px 18px' }}>
-            {labels.empty}
-          </p>
-        ) : null}
 
         {items.map((booking) => {
           const canManageRow = canManageAny || isOwnRow(booking);
@@ -718,8 +712,8 @@ export function BookingsTable({
           const subLine = booking.instructorName ?? booking.notes;
 
           return (
-            <div key={booking.id} className="student-row" style={{ gridTemplateColumns: cols }} data-testid="booking-row">
-              <div>
+            <div key={booking.id} role="row" className="student-row" style={{ gridTemplateColumns: cols }} data-testid="booking-row">
+              <div role="cell">
                 <div className="student-name">{booking.personName ?? labels.occupied}</div>
                 {subLine ? (
                   <div className="student-sub mono" style={{ fontSize: 11 }}>
@@ -728,16 +722,16 @@ export function BookingsTable({
                 ) : null}
               </div>
               {/* `data-starts-at` carries the raw ISO instant so an ordering assert compares instants, never the localized `DD/MM · HH:MM` text (which sorts 01/08 before 27/07) — see `e2e/home-dashboard.spec.ts`. */}
-              <div className="mono" style={{ fontSize: 11.5 }} data-testid="booking-row-starts-at" data-starts-at={booking.startsAt}>
+              <div role="cell" className="mono" style={{ fontSize: 11.5 }} data-testid="booking-row-starts-at" data-starts-at={booking.startsAt}>
                 {formatDateOnly(booking.startsAtDateOnly, locale)} · {formatTimeOfDay(new Date(booking.startsAt), locale)}
               </div>
-              <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-2)' }}>
+              <div role="cell" className="mono" style={{ fontSize: 11.5, color: 'var(--ink-2)' }}>
                 {formatDateOnly(booking.endsAtDateOnly, locale)} · {formatTimeOfDay(new Date(booking.endsAt), locale)}
               </div>
-              <div className="mono" style={{ fontWeight: 600 }}>
+              <div role="cell" className="mono" style={{ fontWeight: 600 }}>
                 {booking.aircraftRegistration}
               </div>
-              <div>
+              <div role="cell">
                 <Badge tone={STATUS_TONE[booking.status]} dot>
                   {labels.status[booking.status]}
                 </Badge>
@@ -747,7 +741,7 @@ export function BookingsTable({
                   </div>
                 ) : null}
               </div>
-              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+              <div role="cell" style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                 {confirmingCancelId === booking.id ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
@@ -834,6 +828,12 @@ export function BookingsTable({
           );
         })}
       </div>
+
+      {items.length === 0 ? (
+        <p className="bookings-desktop-body" style={{ marginTop: 16, fontSize: 14, lineHeight: '20px', padding: '12px 18px' }}>
+          {labels.empty}
+        </p>
+      ) : null}
 
       {/* --- the phone face of this card (story 15.4, R3/R4) ---------------
           Same card, same head, same pagination: only the six-column table is

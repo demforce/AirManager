@@ -9,12 +9,12 @@ const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreads
  * (`src/lib/api/handler.ts`) returns this untouched — no JSON envelope
  * wraps it.
  */
-export function xlsxResponse(buffer: Buffer, filename: string): NextResponse {
+export function xlsxResponse(body: Buffer | ReadableStream<Uint8Array>, filename: string): NextResponse {
   // `Buffer` (Node's `Uint8Array` subclass) isn't structurally assignable to
   // the DOM `BodyInit` type `NextResponse`'s constructor expects — wrapping
   // it in a plain `Uint8Array` (a real, zero-copy view over the same bytes)
   // satisfies the type without re-allocating the buffer.
-  return new NextResponse(new Uint8Array(buffer), {
+  return new NextResponse(Buffer.isBuffer(body) ? new Uint8Array(body) : body, {
     status: 200,
     headers: {
       'Content-Type': XLSX_CONTENT_TYPE,

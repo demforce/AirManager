@@ -236,6 +236,7 @@ const NO_PROFILE_PERSON = {
 };
 
 const ACTIVE_INSTRUCTOR_ACTOR_PERSON = {
+  archivedAt: null,
   firstName: 'Ivo',
   lastName: 'Istruttore',
   instructorProfile: { id: 'instr_profile_1', deactivatedAt: null },
@@ -243,7 +244,7 @@ const ACTIVE_INSTRUCTOR_ACTOR_PERSON = {
 
 /** `assertActiveInstructorProfile`'s row (story 19.10: the holder and its name come with it). */
 function instructorProfileRow(id = 'instr_profile_1', overrides: Record<string, unknown> = {}): Fixture {
-  return { id, deactivatedAt: null, personId: 'person_instructor', person: { firstName: 'Ivo', lastName: 'Istruttore' }, ...overrides };
+  return { id, deactivatedAt: null, personId: 'person_instructor', person: { firstName: 'Ivo', lastName: 'Istruttore', archivedAt: null }, ...overrides };
 }
 
 /** Story AOG-1a: `outOfServiceUntil` joined the three `SELECT ... FOR UPDATE`s, so every locked-aircraft row literal in this file carries it (the service reads it to build the 422's `details`). */
@@ -1201,6 +1202,63 @@ describe('updateBooking (Story 7.3, AC 1/2)', () => {
     expect(bookingFindUniqueMock).not.toHaveBeenCalled();
   });
 
+  describe('holder eligibility on a move to a different future slot', () => {
+    const move = { endsAt: '2099-06-01T11:30:00.000Z' };
+    const inactivePilot = { ...ACTIVE_PILOT_PERSON, pilotProfile: { deactivatedAt: new Date(PAST_STARTS_AT) } };
+    const archivedPilot = { ...ACTIVE_PILOT_PERSON, archivedAt: new Date(PAST_STARTS_AT) };
+
+    it.each([
+      { actor: adminActor(), holder: archivedPilot, code: 'CONFLICT' },
+      { actor: adminActor(), holder: inactivePilot, code: 'PERSON_NOT_BOOKABLE' },
+      { actor: pilotActor(), holder: inactivePilot, code: 'FORBIDDEN' },
+    ])('refuses a move for an ineligible holder ($code) and leaves the row alone', async ({ actor, holder, code }) => {
+      bookingFindUnique.mockResolvedValue(EXISTING_OWN_BOOKING);
+      personFindUniqueOrThrow.mockResolvedValue(holder);
+
+      await expect(updateBooking(actor, 'booking_1', move)).rejects.toMatchObject({ code });
+      expect(bookingUpdateManyMock).not.toHaveBeenCalled();
+    });
+
+    it('also rejects an aircraft-only change when the holder has been archived', async () => {
+      bookingFindUnique.mockResolvedValue(EXISTING_OWN_BOOKING);
+      queryRaw.mockResolvedValue([...LOCKED_OPERATIONAL_AIRCRAFT, { ...LOCKED_OPERATIONAL_AIRCRAFT[0], id: 'aircraft_2' }]);
+      personFindUniqueOrThrow.mockResolvedValue(archivedPilot);
+
+      await expect(updateBooking(adminActor(), 'booking_1', { aircraftId: 'aircraft_2' })).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(bookingUpdateManyMock).not.toHaveBeenCalled();
+    });
+
+    it('requires an active student when their assigned instructor moves the school booking', async () => {
+      bookingFindUnique.mockResolvedValue({
+        ...EXISTING_OWN_BOOKING, personId: 'person_student', person: ACTIVE_STUDENT_PERSON,
+        instructorProfileId: 'instr_profile_1', instructorProfile: INSTRUCTOR_HOLDER,
+      });
+      instructorProfileFindUnique.mockResolvedValue(instructorProfileRow());
+      personFindUniqueOrThrow.mockResolvedValue({ ...ACTIVE_STUDENT_PERSON, studentProfile: null, pilotProfile: { deactivatedAt: null } });
+
+      await expect(updateBooking(instructorActor(), 'booking_1', move)).rejects.toMatchObject({ code: 'PERSON_NOT_BOOKABLE' });
+      expect(bookingUpdateManyMock).not.toHaveBeenCalled();
+    });
+
+    it('permits notes even when the form repeats the same slot for an archived holder', async () => {
+      bookingFindUnique.mockResolvedValue({ ...EXISTING_OWN_BOOKING, person: archivedPilot });
+      personFindUniqueOrThrow.mockResolvedValue(archivedPilot);
+
+      await expect(updateBooking(adminActor(), 'booking_1', {
+        aircraftId: 'aircraft_1', startsAt: FUTURE_STARTS_AT, endsAt: FUTURE_ENDS_AT, notes: 'Nota',
+      })).resolves.toHaveProperty('id', 'booking_1');
+    });
+
+    it('preserves staff corrections to a past slot after the holder has been archived', async () => {
+      bookingFindUnique.mockResolvedValue({ ...EXISTING_OWN_BOOKING, person: archivedPilot });
+      personFindUniqueOrThrow.mockResolvedValue(archivedPilot);
+
+      await expect(updateBooking(adminActor(), 'booking_1', {
+        startsAt: PAST_STARTS_AT, endsAt: PAST_ENDS_AT,
+      })).resolves.toHaveProperty('id', 'booking_1');
+    });
+  });
+
   it('an unknown booking id answers 404', async () => {
     bookingFindUnique.mockResolvedValue(null);
 
@@ -1417,7 +1475,7 @@ describe('updateBooking (Story 7.3, AC 1/2)', () => {
     expect(strings.join('?')).toContain('ORDER BY');
     expect(joined.values.slice().sort()).toEqual(['aircraft_1', 'aircraft_2']);
     const [personStrings, personIds] = queryRawMock.mock.calls[2] as unknown as [TemplateStringsArray, { values: string[] }];
-    expect(personStrings.join('?')).toBe('SELECT "id" FROM "Person" WHERE "id" IN (?) ORDER BY "id" FOR NO KEY UPDATE');
+    expect(personStrings.join('?').trim()).toBe('SELECT "id", "archivedAt" FROM "Person" WHERE "id" IN (?) ORDER BY "id" FOR NO KEY UPDATE');
     expect(personIds.values).toEqual(['person_pilot']);
   });
 
@@ -2144,7 +2202,7 @@ describe('Story 16.3 — person/instructor overlap on the three write paths (ops
       // The Booking/Aircraft locks stay FOR UPDATE; the people one is FOR NO
       // KEY UPDATE (lead decision 2026-09-27, `lockBookingPeople`).
       expect(sqls.slice(0, personLock).every((sql) => /FOR UPDATE$/.test(sql.trim()))).toBe(true);
-      expect(sqls[personLock]).toBe('SELECT "id" FROM "Person" WHERE "id" IN (?) ORDER BY "id" FOR NO KEY UPDATE');
+      expect(sqls[personLock]?.trim()).toBe('SELECT "id", "archivedAt" FROM "Person" WHERE "id" IN (?) ORDER BY "id" FOR NO KEY UPDATE');
       expect((queryRawMock.mock.calls[personLock]![1] as unknown as { values: string[] }).values).toEqual([PATH_PERSON[path], 'person_instructor']);
       expect(queryRawMock.mock.invocationCallOrder[personLock]!).toBeLessThan(bookingFindFirstMock.mock.invocationCallOrder[0]!);
     },
@@ -2217,6 +2275,52 @@ describe('Story 16.3 — the approval re-checks WHO is approved, with createBook
     expect(shapeOf(onApprove)).toEqual([ConflictError, 'CONFLICT', 'This instructor profile is deactivated.']);
     expect(shapeOf(onApprove)).toEqual(shapeOf(onCreate));
     expect(bookingUpdateManyMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['staff create', 'own create', 'approve'] as const)(
+    '%s: an instructor archived while the booking waits for its Person lock cannot take a new lesson slot',
+    async (path) => {
+      const instructorProfileId = 'instr_profile_1';
+      instructorProfileFindUnique.mockResolvedValue(instructorProfileRow(instructorProfileId));
+      personFindUnique.mockImplementation(async ({ where }) => where.id === 'person_instructor' ? ACTIVE_INSTRUCTOR_ACTOR_PERSON : ACTIVE_STUDENT_PERSON);
+      if (path === 'approve') mockBookingLock({ status: 'PENDING', instructorProfileId });
+      queryRaw.mockResolvedValueOnce(LOCKED_OPERATIONAL_AIRCRAFT);
+      queryRaw.mockResolvedValueOnce([{ id: 'person_instructor', archivedAt: new Date('2026-01-01') }]);
+
+      const action = path === 'approve'
+        ? transitionBooking(adminActor(), 'booking_1', { to: 'APPROVED' })
+        : createBooking(path === 'staff create' ? adminActor() : instructorActor(), baseInput({ personId: 'person_student', instructorProfileId }));
+
+      await expect(action).rejects.toBeInstanceOf(path === 'own create' ? ForbiddenError : ConflictError);
+      expect(bookingCreateMock).not.toHaveBeenCalled();
+      expect(bookingUpdateManyMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects an archived lesson instructor on staff creation and pending approval even with an active instructor profile', async () => {
+    instructorProfileFindUnique.mockResolvedValue(instructorProfileRow('instr_profile_1', {
+      person: { firstName: 'Ivo', lastName: 'Istruttore', archivedAt: new Date('2026-01-01') },
+    }));
+
+    const { onCreate, onApprove } = await createVsApprove(ACTIVE_STUDENT_PERSON, 'instr_profile_1');
+
+    expect(onCreate).toBeInstanceOf(ConflictError);
+    expect(shapeOf(onApprove)).toEqual(shapeOf(onCreate));
+    expect(bookingCreateMock).not.toHaveBeenCalled();
+    expect(bookingUpdateManyMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects an archived lesson instructor requesting a booking for a student before the student lookup', async () => {
+    personFindUnique.mockImplementation(async (args) => args.where.id === 'person_instructor'
+      ? { ...ACTIVE_INSTRUCTOR_ACTOR_PERSON, archivedAt: new Date('2026-01-01') }
+      : ACTIVE_STUDENT_PERSON);
+
+    await expect(createBooking(instructorActor('person_instructor'), baseInput({
+      personId: 'person_student', instructorProfileId: 'instr_profile_1',
+    }))).rejects.toBeInstanceOf(ForbiddenError);
+
+    expect(personFindUniqueMock).toHaveBeenCalledTimes(1);
+    expect(bookingCreateMock).not.toHaveBeenCalled();
   });
 
   it("re-loads the booking's OWN person (the one read under the Booking lock) with the same select createBooking uses", async () => {

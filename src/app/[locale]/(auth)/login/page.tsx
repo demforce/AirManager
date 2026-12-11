@@ -1,4 +1,8 @@
-import { emailTrialEnabled } from '@/server/auth/email-trial-policy';
+import { previewBuildProfile } from '@/lib/private-preview-profile.mjs';
+import { EmailAccessForm } from '../email-access/form';
+import { emailAccessSelected } from '@/server/auth/email-access-mode';
+import { adminOutageAvailable } from '@/server/services/access-transport-health';
+import { accessLinksEnabled } from '@/server/auth/email-trial-policy';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Icon } from '@/components/ui/icons';
 import { Link, redirect } from '@/i18n/navigation';
@@ -21,7 +25,11 @@ type PageProps = {
 export default async function LoginPage({ params, searchParams }: PageProps) {
   const { locale } = await params;
   const { callbackUrl, access } = await searchParams;
-  const adminPassword = access === 'admin';
+  const emailStage = previewBuildProfile(process.env) === 'email-stage';
+  const emailOnly = emailStage || emailAccessSelected();
+  const emailUnavailable = emailStage && !accessLinksEnabled();
+  const offerAdminPassword = !emailStage && (!emailOnly || await adminOutageAvailable());
+  const adminPassword = access === 'admin' && offerAdminPassword;
   setRequestLocale(locale);
 
   // Already signed in — no reason to show the form again.
@@ -31,6 +39,7 @@ export default async function LoginPage({ params, searchParams }: PageProps) {
   }
 
   const t = await getTranslations('auth.login');
+  const tEmail = await getTranslations('auth.emailTrial');
   const safeCallbackUrl = callbackUrl && /^\/(?![/\\])/.test(callbackUrl) ? callbackUrl : undefined;
 
   return (
@@ -61,11 +70,12 @@ export default async function LoginPage({ params, searchParams }: PageProps) {
           <div className="page-title-block" style={{ marginBottom: 20 }}>
             <div className="so-sub">{t('kicker')}</div>
             <h1>{t(adminPassword ? 'adminPassword' : 'title')}</h1>
-            <div className="sub">{t('description')}</div>
+            <div className="sub">{emailUnavailable ? tEmail('changeUnavailable') : emailOnly && !adminPassword ? tEmail('requestHelp') : t('description')}</div>
           </div>
 
-          {emailTrialEnabled() && !adminPassword && <p><Link href="/email-access">{t('trialLink')}</Link></p>}
-          <LoginForm
+          {!emailOnly && accessLinksEnabled() && !adminPassword && <p><Link href="/email-access">{t('trialLink')}</Link></p>}
+          {emailOnly && !adminPassword && !emailUnavailable && <EmailAccessForm purpose="request" locale={locale} />}
+          {(!emailOnly || adminPassword) && <LoginForm
             key={adminPassword ? 'admin-password' : 'credentials'}
             provider={adminPassword ? 'admin-password' : 'credentials'}
             callbackUrl={
@@ -83,9 +93,9 @@ export default async function LoginPage({ params, searchParams }: PageProps) {
               errorGeneric: t('errorGeneric'),
               requiredField: t('requiredField'),
             }}
-          />
+          />}
 
-          <p style={{ marginTop: 20, textAlign: 'center' }}>
+          {offerAdminPassword && <p style={{ marginTop: 20, textAlign: 'center' }}>
             <Link
               href={{ pathname: '/login', query: {
                 ...(!adminPassword && { access: 'admin' }),
@@ -95,12 +105,12 @@ export default async function LoginPage({ params, searchParams }: PageProps) {
             >
               {t(adminPassword ? 'standardLogin' : 'adminPassword')}
             </Link>
-          </p>
-          <p style={{ marginTop: 20, textAlign: 'center', fontSize: 12.5 }}>
+          </p>}
+          {!emailOnly && <p style={{ marginTop: 20, textAlign: 'center', fontSize: 12.5 }}>
             <Link href="/forgot-password" locale={locale as AppLocale}>
               {t('forgotPassword')}
             </Link>
-          </p>
+          </p>}
         </div>
       </div>
     </main>

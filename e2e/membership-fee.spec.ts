@@ -364,12 +364,22 @@ test.describe('Quota associativa (Story 12.11, AC 7)', () => {
     expect(fee?.expiresAt).toBe(committed.expiresAt);
   });
 
-  test('setting the fee to 0 disables the button on the Scadenze page, with a hint', async ({ page }) => {
+  test('a zero fee disables the button and a filter reads the new amount set in another tab', async ({ page }) => {
     await loginExpectingDashboard(page, ADMIN_EMAIL);
     await page.request.put('/api/v1/settings/membership-fee', { data: { annualFeeCents: 0 } });
 
     await page.goto('/it/dashboard/expiries');
     const button = page.getByTestId('scadenze-membership-fee-button');
     await expect(button).toBeDisabled();
+    const input = page.getByTestId('scadenze-filter-pilot');
+    try {
+      expect((await page.request.put('/api/v1/settings/membership-fee', { data: { annualFeeCents: 4710 } })).status()).toBe(200);
+      await input.fill('AggiornamentoQuota');
+      await expect(button).toBeEnabled();
+      await button.click();
+      await expect(page.getByTestId('membership-fee-amount')).toHaveValue('47.10');
+    } finally {
+      expect((await page.request.put('/api/v1/settings/membership-fee', { data: { annualFeeCents: 0 } })).status()).toBe(200);
+    }
   });
 });

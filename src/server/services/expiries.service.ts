@@ -603,10 +603,10 @@ export type ExpiryTierCounts = {
 /** Mobile window chips count the rows each filter would show, before pagination. */
 export type ExpiryWindowCounts = ExpiryTierCounts & { all: number };
 
-export async function getExpiryWindowCounts(actor: Actor, query: ListAllExpiriesQuery): Promise<ExpiryWindowCounts> {
+export async function getExpiryWindowCounts(actor: Actor, query: ListAllExpiriesQuery, currencySettings?: CurrencySettings): Promise<ExpiryWindowCounts> {
   authorize(actor, 'expiries.manage');
   const today = todayDateOnlyInZone(APP_TIMEZONE);
-  const settings = await getCurrencySettings();
+  const settings = currencySettings ?? await getCurrencySettings();
   // The selected window must not restrict the population counted for its peers.
   const whereSql = registryWhereSql({ ...query, window: undefined, status: undefined }, today);
   const [counts] = await prisma.$queryRaw<ExpiryWindowCounts[]>`
@@ -634,11 +634,11 @@ export async function getExpiryWindowCounts(actor: Actor, query: ListAllExpiries
  * FILTER` query over the registry, never a tally over a capped page. Same
  * Rome "today" and same once-per-call settings as {@link listAllExpiries}.
  */
-export async function getExpiryTierCounts(actor: Actor): Promise<ExpiryTierCounts> {
+export async function getExpiryTierCounts(actor: Actor, currencySettings?: CurrencySettings): Promise<ExpiryTierCounts> {
   authorize(actor, 'expiries.manage');
 
   const today = todayDateOnlyInZone(APP_TIMEZONE);
-  const settings = await getCurrencySettings();
+  const settings = currencySettings ?? await getCurrencySettings();
 
   const [counts] = await prisma.$queryRaw<ExpiryTierCounts[]>`
     ${registryRowsSql(today, settings)}

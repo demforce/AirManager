@@ -41,6 +41,9 @@ jobs:
       - name: Ensure Poppler for PDF text regression tests
         run: command -v pdftotext || (sudo apt-get update && sudo apt-get install -y poppler-utils)
 
+      - name: Validate closed Preview configuration with synthetic settings
+        run: node --test scripts/private-demo-preflight.test.mjs
+
       - name: Unit tests
         run: npm run test:quiet
 
@@ -62,7 +65,7 @@ jobs:
           - check: e2e (email trial)
             mode: trial
             email_trial: "1"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     services:
       postgres:
@@ -117,6 +120,10 @@ jobs:
 
       - name: Install Playwright browser
         run: npx playwright install --with-deps chromium
+
+      - name: Ensure Poppler for the PDF download checks
+        if: matrix.mode == 'normal'
+        run: command -v pdftotext || (sudo apt-get update && sudo apt-get install -y poppler-utils)
 
       - name: Complete normal-mode browser regression
         if: matrix.mode == 'normal'

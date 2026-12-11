@@ -5,6 +5,7 @@ export type SmtpObservation = {
   phase: SmtpPhase;
   code?: number;
   channel: boolean;
+  retryAfterMs?: number;
 };
 
 /** Only structured, allow-listed evidence leaves the transport boundary. */

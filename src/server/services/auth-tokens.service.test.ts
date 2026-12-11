@@ -11,7 +11,7 @@ vi.mock('@/lib/env', () => ({
 
 vi.mock('@/server/db/prisma', () => ({
   prisma: {
-    $queryRaw: vi.fn(async () => [{ now: new Date() }]),
+    $queryRaw: vi.fn(async () => [{ epochMs: Date.now() }]),
     credentialMail: { updateMany: vi.fn(), create: vi.fn(async () => ({ id: 'intent' })) },
     user: {
       findUnique: vi.fn(),

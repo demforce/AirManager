@@ -1,3 +1,4 @@
+import { scheduleIssuedAccessMail } from '@/server/services/after-access-mail';
 import { apiRoute } from '@/lib/api/handler';
 import { createUserSchema } from '@/lib/schemas/users';
 import { createUser } from '@/server/services/users.service';
@@ -12,5 +13,5 @@ import { createUser } from '@/server/services/users.service';
 export const POST = apiRoute({ sanitizeUnexpected: true,
   bodySchema: createUserSchema,
   successStatus: 201,
-  handle: async ({ actor, body }) => createUser(actor, body),
+  handle: async ({ actor, body }) => createUser(actor, body, scheduleIssuedAccessMail),
 });

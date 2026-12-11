@@ -560,7 +560,9 @@ describe('accounts.service (story 3.1 — AD-3 append-only ledger + AD-2 integer
       personFindUnique.mockResolvedValue({ id: 'person_1' });
       cashCategoryFindUnique.mockResolvedValue(null);
 
-      await expect(recordTopUp(adminActor(), 'person_1', input)).rejects.toThrow(/Ricariche/);
+      await expect(recordTopUp(adminActor(), 'person_1', input)).rejects.toMatchObject({
+        name: 'ConflictError', code: 'TOP_UP_CATEGORY_UNAVAILABLE',
+      });
       expect(transactionMock).not.toHaveBeenCalled();
     });
 
@@ -571,7 +573,10 @@ describe('accounts.service (story 3.1 — AD-3 append-only ledger + AD-2 integer
       // path, deliberately, per the Dev Notes.
       cashCategoryFindUnique.mockResolvedValue(null);
 
-      await expect(recordTopUp(adminActor(), 'person_1', input)).rejects.toThrow(/Ricariche/);
+      await expect(recordTopUp(adminActor(), 'person_1', input)).rejects.toMatchObject({
+        name: 'ConflictError', code: 'TOP_UP_CATEGORY_UNAVAILABLE',
+      });
+      expect(transactionMock).not.toHaveBeenCalled();
       expect(cashCategoryFindUniqueMock).toHaveBeenCalledWith({
         where: { name: 'Ricariche', isActive: true },
         select: { id: true },

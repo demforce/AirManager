@@ -16,6 +16,8 @@ import { requestPasswordReset, setPasswordWithToken } from '@/server/services/au
 import { readInviteStatus, resendInvite } from '@/server/services/credential-mail.service';
 import { beginHandoff, completeHandoff, deferMailPreparation, processMailAttempt, reserveMail, runMailCycle } from '@/server/services/credential-mail-worker';
 import { sendSmtpTestEmail, readMailHealth } from '@/server/services/smtp-test-email.service';
+import { setSmtpSettings } from '@/server/services/app-settings.service';
+import { saveSettings } from '@/server/services/settings.service';
 import { submitObservedMail } from '@/server/adapters/mail/observed-smtp';
 import { startSyntheticSmtp } from './synthetic-smtp';
 const admin = {
@@ -40,6 +42,7 @@ const msg = {
   text: 'fixture'
 };
 let smtp: Awaited<ReturnType<typeof startSyntheticSmtp>>;
+const relaySettings = () => ({ host: '127.0.0.1', port: smtp.port, user: '', from: 'from@queue.invalid', security: 'NONE' as const });
 const smtpKeys = ['smtp.host', 'smtp.port', 'smtp.security', 'smtp.user', 'smtp.pass', 'smtp.from', 'club.contactEmail', 'airfield.contactEmail'];
 const fixtures: string[] = [];
 const emails: string[] = [];
@@ -479,14 +482,14 @@ test('inactive account, replacement, address change and legacy/new public reques
 });
 test('configuration pause, one probe, version fence, automatic retry without a club contact and durable manual observation', async () => {
   const u = await newUser();
-  await setting('smtp.security', 'STARTTLS');
+  await setSmtpSettings(admin, { ...relaySettings(), security: 'STARTTLS' });
   await runMailCycle();
   assert.equal((await readMailHealth(admin)).mode, 'PAUSED');
   assert.equal(await runMailCycle(), 0);
   await assert.rejects(sendSmtpTestEmail(ordinary), {
     code: 'FORBIDDEN'
   });
-  await setting('smtp.security', 'NONE');
+  await saveSettings(admin, { smtp: relaySettings() });
   await due((await intent(u.id)).id);
   const probes = (await Promise.all([reserveMail(false, 1000), reserveMail(false, 1000)])).filter(p => p !== null);
   assert.equal(probes.length, 1);
@@ -494,7 +497,7 @@ test('configuration pause, one probe, version fence, automatic retry without a c
   smtp.controls.reply = 'holdReply';
   const first = processMailAttempt(probes[0]);
   await waitFor(async () => !!smtp.controls.finish);
-  await setting('smtp.from', 'corrected@queue.invalid');
+  await setSmtpSettings(admin, { ...relaySettings(), from: 'corrected@queue.invalid' });
   smtp.controls.finish!();
   await first;
   assert.equal((await readMailHealth(admin)).mode, 'PAUSED');
@@ -608,7 +611,7 @@ test('service-wide failures pause after three; expired and superseded backlog st
   const disposed = await startSyntheticSmtp();
   const port = disposed.port;
   await disposed.close();
-  await setting('smtp.port', String(port));
+  await setSmtpSettings(admin, { ...relaySettings(), port });
   await runMailCycle();
   assert.equal((await readMailHealth(admin)).mode, 'PAUSED');
   const old = await intent(group[0].id);
@@ -622,7 +625,7 @@ test('service-wide failures pause after three; expired and superseded backlog st
   });
   const replaced = await intent(group[1].id);
   await resendInvite(admin, group[1].id, 'replacement-recovery');
-  await setting('smtp.port', String(smtp.port));
+  await setSmtpSettings(admin, relaySettings());
   await prisma.credentialMail.updateMany({
     where: {
       state: 'QUEUED'

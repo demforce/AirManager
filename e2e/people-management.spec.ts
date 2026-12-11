@@ -92,6 +92,123 @@ test.describe('Pilots registry with archiving (Story 12.6, rebuilt from Story 2.
     await expect(page).toHaveURL(new RegExp(`q=${encodeURIComponent(person.lastName)}`));
   });
 
+  for (const width of [1440, 390]) {
+    test(`pilot search preserves typing focus and browser history at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await loginExpectingDashboard(page, ADMIN_EMAIL);
+      await page.goto('/it/dashboard/pilots');
+      const input = page.getByTestId('pilots-search');
+      const rows = width === 390 ? page.getByTestId(/^mobile-pilot-row-/) : page.getByTestId(/^pilot-row-/);
+      const empty = page.getByTestId(width === 390 ? 'mobile-pilots-empty' : 'pilots-empty');
+      await expect(rows.first()).toBeVisible();
+
+      const prefix = 'absent-pilot-' + Date.now();
+      const full = prefix + 'abc';
+      await input.fill(prefix);
+      await expect(page).toHaveURL(url => url.searchParams.get('q') === prefix);
+      await expect(empty).toBeVisible();
+      await expect(input).toBeFocused();
+      await page.keyboard.type('abc');
+      await expect(input).toHaveValue(full);
+      await expect(page).toHaveURL(url => url.searchParams.get('q') === full);
+      await page.goBack();
+      await expect(input).toHaveValue(prefix);
+      await page.goBack();
+      await expect(input).toHaveValue('');
+      await expect(rows.first()).toBeVisible();
+      await page.goForward();
+      await expect(input).toHaveValue(prefix);
+      await expect(empty).toBeVisible();
+
+      await input.fill(full);
+      await page.keyboard.press('Tab');
+      const nextControl = await page.locator(':focus').elementHandle();
+      expect(nextControl).toBeTruthy();
+      await expect(page).toHaveURL(url => url.searchParams.get('q') === full);
+      expect(await nextControl!.evaluate(el => el === document.activeElement)).toBe(true);
+      await nextControl!.dispose();
+
+      // Resume typing while the previous filter's real response is still in flight.
+      const slow = prefix + 'slow';
+      const matchesSlowFilter = (url: URL) => url.searchParams.get('q') === slow;
+      let release!: () => void;
+      const canContinue = new Promise<void>(resolve => { release = resolve; });
+      await page.route(matchesSlowFilter, async route => {
+        await canContinue;
+        await route.continue();
+      });
+      try {
+        const request = page.waitForRequest(req => matchesSlowFilter(new URL(req.url())));
+        await input.fill(slow);
+        await request;
+        await page.keyboard.type('z');
+      } finally {
+        release();
+      }
+      await expect(page).toHaveURL(url => url.searchParams.get('q') === slow + 'z');
+      await expect(input).toHaveValue(slow + 'z');
+      await expect(input).toBeFocused();
+      await page.unroute(matchesSlowFilter);
+    });
+  }
+
+  test('pilot row actions are disarmed across searches and browser history', async ({ page }) => {
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    await page.goto('/it/dashboard/pilots');
+    const toggle = page.locator('[data-testid^="pilot-suspend-toggle-"]:visible').first();
+    await expect(toggle).toBeVisible();
+    const personId = (await toggle.getAttribute('data-testid'))!.replace('pilot-suspend-toggle-', '');
+    const name = await page.getByTestId('pilot-name-' + personId).innerText();
+    const search = page.getByTestId('pilots-search');
+    const confirm = page.getByTestId('pilot-suspend-confirm-' + personId);
+    const action = page.getByTestId('pilot-suspend-toggle-' + personId);
+    const prefix = name.trim().split(/\s/)[0]!;
+    await search.fill(prefix);
+    await expect(page).toHaveURL(url => url.searchParams.get('q') === prefix);
+    await action.click();
+    await expect(confirm).toBeVisible();
+
+    await page.goBack();
+    await expect(search).toHaveValue('');
+    await expect(action).toBeVisible();
+    await expect(confirm).toHaveCount(0);
+    await action.click();
+    await expect(confirm).toBeVisible();
+    await page.goForward();
+    await expect(search).toHaveValue(prefix);
+    await expect(action).toBeVisible();
+    await expect(confirm).toHaveCount(0);
+  });
+
+  test('pilot sheet stays closed when a previous search comes back', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await loginExpectingDashboard(page, ADMIN_EMAIL);
+    await page.goto('/it/dashboard/pilots');
+    const row = page.getByTestId(/^mobile-pilot-row-/).first();
+    await expect(row).toBeVisible();
+    const query = 'absent-sheet-' + Date.now();
+    const matches = (url: URL) => url.searchParams.get('q') === query;
+    let release!: () => void;
+    const resume = new Promise<void>(resolve => { release = resolve; });
+    await page.route(matches, async route => { await resume; await route.continue(); });
+    const sheet = page.getByTestId('mobile-pilot-sheet');
+    try {
+      const request = page.waitForRequest(req => matches(new URL(req.url())));
+      await page.getByTestId('pilots-search').fill(query);
+      await request;
+      await row.click();
+      await expect(sheet).toBeVisible();
+    } finally {
+      release();
+    }
+    await expect(page.getByTestId('mobile-pilots-empty')).toBeVisible();
+    await expect(sheet).toHaveCount(0);
+    await page.goBack();
+    await expect(row).toBeVisible();
+    await expect(sheet).toHaveCount(0);
+    await page.unroute(matches);
+  });
+
   test('archiving a pilot (via the editor) removes them from the default list and shows them with the archived filter (AC 4/2)', async ({
     page,
   }) => {

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Frame, Page } from '@playwright/test';
 import { todayRome, waitForDashboardContent } from './helpers';
 import { formatCents } from '../src/lib/money';
 import type { BillingLiveSnapshot } from '../src/lib/billing-live';
@@ -681,6 +681,62 @@ test.describe('Contabilità mobile (story 15.8a)', () => {
     expect(await page.evaluate(SMALL_TARGETS)).toEqual([]);
   });
 
+  test('reset da telefono mantiene disponibili i filtri e i KPI durante la lettura e dopo un 503', async ({ page }) => {
+    await login(page, ADMIN_EMAIL);
+    await page.setViewportSize(PHONE);
+    await gotoBilling(page, { dateFrom: '2020-01-01', dateTo: '2020-01-02', personQuery: `vuoto-${uniqueSuffix()}` });
+    const cash = page.getByTestId('billing-cash-report-pdf');
+    const period = await cash.getAttribute('href');
+    expect(period).toContain('from=2020-01-01');
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/api/v1/billing-ledger?**', async (route) => {
+      await held;
+      await route.fulfill({ status: 503, contentType: 'application/json', body: '{}' });
+    });
+    try {
+      await page.getByTestId('mobile-billing-clear-filters').click();
+      await expect(page.getByRole('status').filter({ hasText: 'Caricamento delle transazioni' })).toBeVisible();
+      const filters = page.getByTestId('mobile-billing-filters-button');
+      const kpis = page.getByTestId('mobile-billing-kpis');
+      await expect(filters).toBeVisible();
+      await expect(kpis).toBeVisible();
+      await expect(cash).toHaveAttribute('href', period!);
+      release();
+      await expect(page.getByRole('alert').filter({ hasText: 'Impossibile caricare le transazioni' })).toBeVisible();
+      await expect(filters).toBeVisible();
+      await expect(kpis).toBeVisible();
+      await expect(cash).toHaveAttribute('href', period!);
+      await expect(page.getByTestId('mobile-billing-empty')).toHaveCount(0);
+      await expect(page.getByTestId('export-menu-trigger')).toHaveCount(0);
+    } finally {
+      release();
+      await page.unroute('**/api/v1/billing-ledger?**');
+    }
+  });
+
+  test('una ricerca in attesa non riparte al ritorno alla stessa URL dopo una chip', async ({ page }) => {
+    await login(page, ADMIN_EMAIL);
+    await page.setViewportSize(PHONE);
+    await gotoBilling(page, { bookType: 'REVENUE' });
+    const start = new Date();
+    await page.clock.install({ time: start });
+    await page.clock.pauseAt(new Date(start.getTime() + 1000));
+    const requests: string[] = [];
+    page.on('request', request => {
+      if (request.url().includes('/api/v1/billing-ledger?')) requests.push(request.url());
+    });
+    await page.getByTestId('billing-filter-person').fill('ricerca sospesa');
+    await page.getByTestId('mobile-billing-booktype-chip-COST').click({ force: true });
+    await expect(page).toHaveURL(/bookType=COST$/);
+    await page.evaluate(() => history.back());
+    await expect(page).toHaveURL(/bookType=REVENUE$/);
+    await page.clock.fastForward(500);
+    await expect(page.getByTestId('billing-filter-person')).toHaveValue('');
+    await expect(page).toHaveURL(/bookType=REVENUE$/);
+    expect(requests.filter(url => new URL(url).searchParams.has('personQuery'))).toEqual([]);
+  });
+
   test('AC 5: nessun filtro sparisce — le chip navigano da sole, il pannello applica in UNA navigazione e il contratto URL non cambia', async ({ page }) => {
     await login(page, ADMIN_EMAIL);
     const category = await createCategory(page, 'Head');
@@ -702,24 +758,51 @@ test.describe('Contabilità mobile (story 15.8a)', () => {
     // The panel counts what it hides, and applies ONCE.
     await gotoBilling(page);
     await expect(page.getByTestId('mobile-billing-filters-button')).toHaveText('Filtri');
+    const baseUrl = page.url();
     await page.getByTestId('mobile-billing-filters-button').click();
     await page.getByTestId('billing-filter-category-mobile').selectOption(category.id);
     await page.getByTestId('billing-filter-date-from-mobile').fill('2020-01-01');
 
-    let navigations = 0;
-    page.on('framenavigated', (frame) => {
-      if (frame === page.mainFrame()) navigations += 1;
+    const layerHistoryLength = await page.evaluate(() => history.length);
+    const destinations: string[] = [];
+    let previousUrl = baseUrl;
+    const recordDestination = (frame: Frame) => {
+      if (frame === page.mainFrame() && frame.url() !== previousUrl) {
+        previousUrl = frame.url();
+        destinations.push(previousUrl);
+      }
+    };
+    page.on('framenavigated', recordDestination);
+    const reads: URL[] = [];
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (url.pathname === '/api/v1/billing-ledger' || url.pathname === '/api/v1/billing-view' || url.pathname === new URL(baseUrl).pathname) reads.push(url);
     });
+    const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/billing-ledger');
     await page.getByTestId('mobile-billing-filters-apply').click();
-    await expect(page).toHaveURL(/categoryId=/);
-    await expect(page).toHaveURL(/dateFrom=2020-01-01/);
-    await page.waitForTimeout(600);
-    expect(navigations, 'the panel applies in ONE navigation').toBeLessThanOrEqual(1);
+    expect((await response).status()).toBe(200);
+    await expect(page.getByTestId('transaction-row-mobile')).toHaveCount(1);
     await expect(page.getByTestId('mobile-billing-filters-button')).toHaveText('Filtri (2)');
+    await page.waitForTimeout(600); // A deferred search must not submit a second set of filters.
 
-    // The URL contract is exactly the desktop's.
-    const url = new URL(page.url());
-    expect([...url.searchParams.keys()].sort()).toEqual(['categoryId', 'dateFrom']);
+    const applied = new URL(page.url());
+    expect(Object.fromEntries(applied.searchParams)).toEqual({ categoryId: category.id, dateFrom: '2020-01-01' });
+    // Chromium may report a same-URL replaceState while Next synchronizes its
+    // history metadata. Verify actual destinations, reads and browser entries.
+    expect(destinations).toEqual([applied.href]);
+    expect(reads.map(url => url.pathname)).toEqual(['/api/v1/billing-ledger']);
+    expect(Object.fromEntries(reads[0]!.searchParams)).toEqual({ page: '1', categoryId: category.id, from: '2020-01-01' });
+    expect(await page.evaluate(() => history.length)).toBe(layerHistoryLength);
+    page.off('framenavigated', recordDestination);
+
+    await page.goBack();
+    await expect(page).toHaveURL(baseUrl);
+    await expect(page.getByTestId('mobile-billing-filters-button')).toHaveText('Filtri');
+    await expect(page.getByTestId('mobile-billing-filter-panel')).toHaveCount(0);
+    await page.goForward();
+    await expect(page).toHaveURL(applied.href);
+    await expect(page.getByTestId('transaction-row-mobile')).toHaveCount(1);
+    await expect(page.getByTestId('mobile-billing-filters-button')).toHaveText('Filtri (2)');
   });
 
   test('AC 5/AD-3: il pannello Filtri sopravvive a un debounce pendente della ricerca pilota', async ({ page }) => {
@@ -851,33 +934,27 @@ test.describe('Contabilità mobile (story 15.8a)', () => {
     }
   });
 
-  test('AC 8: gli href non cambiano e il download parte davvero da dentro lo sheet con lo scrim', async ({ page, context }) => {
+  test('AC 8: i link delle transazioni esportano dal pannello mobile', async ({ page }) => {
     await login(page, ADMIN_EMAIL);
     await page.setViewportSize(PHONE);
     await gotoBilling(page);
     await page.getByTestId('export-menu-trigger').click();
-    await expect(page.getByTestId('export-menu-xls')).toHaveAttribute('href', /\/api\/v1\/transactions\?.*format=xlsx/);
-    await expect(page.getByTestId('export-menu-pdf')).toHaveAttribute('href', /\/api\/v1\/cash-report\/pdf\?/);
+    await expect(page.getByTestId('export-menu-xls')).toHaveAttribute('href', /\/api\/v1\/transactions\/export\/xlsx\?/);
+    await expect(page.getByTestId('export-menu-pdf')).toHaveAttribute('href', /\/api\/v1\/transactions\/export\/pdf\?/);
 
-    // A `target="_blank"` entry inside a scrimmed sheet: the click must really
-    // reach it and the export request must really leave. The popup's own
-    // `url()` is `about:blank` until it commits, so the assertion is on the
-    // REQUEST the new tab issues.
-    const requested: string[] = [];
-    context.on('request', (request) => {
-      if (request.url().includes('/api/v1/transactions')) requested.push(request.url());
-    });
-    const popupPromise = context.waitForEvent('page');
-    await page.getByTestId('export-menu-xls').click();
-    const popup = await popupPromise;
-    await expect.poll(() => requested.some((url) => url.includes('format=xlsx')), { timeout: 15_000 }).toBe(true);
-    await popup.close();
+    const [file] = await Promise.all([
+      page.waitForEvent('download'), page.getByTestId('export-menu-xls').click(),
+    ]);
+    expect(file.suggestedFilename()).toMatch(/\.xlsx$/i);
+    expect(await file.failure()).toBeNull();
+    expect(await file.path()).toBeTruthy();
   });
 
-  test('AC 8: il redesign vale anche per un attore NON admin, su una superficie non-admin', async ({ page }) => {
+  test('AC 8: un pilota apre il menu Esporta dal Registro voli filtrato, anche senza voli', async ({ page }) => {
     await login(page, PILOT_EMAIL);
     await page.setViewportSize(PHONE);
-    await page.goto('/it/dashboard/logbook');
+    // A filtered list offers Export even when the fresh pilot fixture has no flights.
+    await page.goto('/it/dashboard/logbook?dateFrom=2000-01-01');
     await expect(page.getByTestId('export-menu-trigger')).toHaveCount(1);
     await page.getByTestId('export-menu-trigger').click();
     const geometry = await page.evaluate(() => {

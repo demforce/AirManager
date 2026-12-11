@@ -61,3 +61,22 @@ describe('email access trial boundary', () => {
     expect(formMailbox(form)).toBeNull();
   });
 });
+
+describe('primo accesso dello stage isolato', () => {
+  const email = 'synthetic@gmail.com';
+  const prepared = { id: 'stage:first-admin', email, roles: ['ADMIN'], isActive: true,
+    tokenVersion: 0, adminPasswordVersion: 0, personId: null, passwordHash: null,
+    emailVerification: { email, verifiedAt: null, reactivatedAt: null, addressChangedAt: null } };
+  it('requires the internal seed identity and its complete original state', async () => {
+    const { pendingFirstStageLogin } = await import('./staged-enrollment');
+    expect(pendingFirstStageLogin(prepared, email)).toBe(true);
+    for (const changed of [{ id: 'usual' }, { roles: ['PILOT'] }, { roles: ['ADMIN', 'PILOT'] },
+      { personId: 'linked' }, { tokenVersion: 1 }, { adminPasswordVersion: 1 }, { passwordHash: 'set' },
+      { isActive: false }, { emailVerification: null }, { emailVerification: { ...prepared.emailVerification, verifiedAt: new Date() } },
+      { emailVerification: { ...prepared.emailVerification, reactivatedAt: new Date() } }]) {
+      expect(pendingFirstStageLogin({ ...prepared, ...changed }, email)).toBe(false);
+    }
+    expect(pendingFirstStageLogin(prepared, undefined)).toBe(false);
+    expect(pendingFirstStageLogin(prepared, 'other@example.invalid')).toBe(false);
+  });
+});

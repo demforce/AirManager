@@ -39,6 +39,22 @@ describe('authorizeCredentials (Credentials provider authorize())', () => {
     recordSuccessMock.mockResolvedValue(undefined);
   });
 
+  it.each(['resend-staging', '0'])('declines both password providers before resolving an account on the email stage (%s)', async selector => {
+    vi.stubEnv('DATABASE_URL', 'postgresql://test@localhost/airmanager_email_stage');
+    vi.stubEnv('AIRMANAGER_DEMO_ACCESS_TRANSPORT', selector);
+    const audit = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const input = { email: 'admin@fixture.invalid', password: 'synthetic-secret' };
+      expect(await authorizeCredentials(input)).toBeNull();
+      expect(await authorizeCredentials(input, null, 'admin-password')).toBeNull();
+      expect(reserveLoginAttemptMock).not.toHaveBeenCalled();
+      expect(findUniqueMock).not.toHaveBeenCalled();
+    } finally {
+      audit.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('denies a valid ordinary password through the admin provider and retains its reservation', async () => {
     const password = 'synthetic-admin-fixture';
     findUniqueMock.mockResolvedValue({
@@ -301,5 +317,19 @@ describe('authorizeCredentials (Credentials provider authorize())', () => {
       expect(result).not.toBeNull();
       expect(recordSuccessMock).toHaveBeenCalledWith('pilot@airmanager.local', '203.0.113.9', undefined);
     });
+  });
+});
+
+describe('email access admission', () => {
+  it('keeps ordinary and emergency passwords closed with missing local configuration, without reserving an emergency attempt', async () => {
+    const password = 'synthetic-example-only';
+    vi.stubEnv('AIRMANAGER_EMAIL_ACCESS', '1');
+    vi.stubEnv('AIRMANAGER_ACCESS_MAILBOX', '');
+    try {
+      reserveLoginAttemptMock.mockClear();
+      expect(await authorizeCredentials({ email: 'user@example.invalid', password })).toBeNull();
+      expect(await authorizeCredentials({ email: 'user@example.invalid', password }, null, 'admin-password')).toBeNull();
+      expect(reserveLoginAttemptMock).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
   });
 });

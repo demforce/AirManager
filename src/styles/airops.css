@@ -3166,6 +3166,20 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{
    (desktop measured identical at 488/488 @1280), and is neutralised inside it. */
 .billing-split{ grid-template-columns: 1fr 1fr; }
 
+/* Keep the owner and the adjustment visible together on a laptop. The method
+   selector and the two money columns retain their full widths at both sizes. */
+.students.billing-desktop-body{ container-type: inline-size; }
+.billing-desktop-body > .student-row{
+  grid-template-columns: 92px minmax(115px,1.1fr) 112px minmax(160px,1.3fr) 126px 96px 96px 104px 72px;
+}
+.billing-desktop-body .student-name{ white-space: normal; overflow-wrap: anywhere; }
+@container (max-width: 1100px){
+  .billing-desktop-body > .student-row{
+    column-gap: 7px;
+    grid-template-columns: 84px minmax(115px,1.1fr) 90px minmax(130px,1.3fr) 126px 96px 96px 88px 72px;
+  }
+}
+
 /* The declarations three nodes carried inline. An inline `display`/`width`/
    `max-height` cannot be overridden by a media query, and the phone face has
    to hide the first, stretch the second and grow the third. Identical computed
@@ -3189,6 +3203,12 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{
 /* Story 19.12b: the entries read «‹Contenuto› (Excel)» / «‹Contenuto› (PDF)» (D-2), and «Estratto conto (Excel)»
    wrapped to two lines in 180px. One line each: the popover grows to its longest entry instead. */
 .export-menu-panel .pop-row > .btn{ white-space: nowrap; }
+
+@media (width > 640px){
+  /* Let the open accounting popover extend beyond a short or empty table. */
+  .card:has(> .billing-head .export-menu-sheet),
+  .card:has(> .account-head .export-menu-sheet){ overflow: visible; }
+}
 
 @media (max-width: 640px){
   .billing-desktop-body{ display: none; }
@@ -3337,6 +3357,7 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator{
      226 at 320px (293 in 281 at 375px) and "Saldi negativi" 282 in 226 — the
      three mono values and a free-text name do not fit one line on a phone. */
   .billing-split{ grid-template-columns: 1fr; }
+  .billing-cash-report-link{ min-height: 44px; }
   .billing-cat-line{ flex-wrap: wrap; }
   .billing-cat-name{ min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* A surname is one unbreakable token: it ellipsises rather than pushing the
@@ -4027,7 +4048,7 @@ html[data-theme="dark"] .stat-tone-info{ color: var(--info); }
 @media (max-width: 640px){
   .page:not(.personal-planning):has(.mobile-empty-unfiltered) > .page-head{ position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .page:has(.mobile-empty-unfiltered) > .kpi-row{ display: none; }
-  .card.mobile-empty-unfiltered:not([data-testid="schedule-section"]) > .card-head > :not(.card-title):not([data-testid="billing-new-transaction-button"]){ display: none; }
+  .card.mobile-empty-unfiltered:not([data-testid="schedule-section"]) > .card-head > :not(.card-title):not([data-testid="billing-new-transaction-button"]):not(.billing-head > .fold-more-actions){ display: none; }
   .card.mobile-empty-unfiltered:not([data-testid="schedule-section"]) > .card-head{ padding-block: 12px; }
   .mobile-empty-state{ display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 14px 16px 18px; min-width: 0; }
   .mobile-empty-state .mobile-card-empty{ border: 0; padding: 0; margin: 0; }

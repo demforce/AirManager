@@ -3,7 +3,7 @@ import { billingLiveQuerySchema, type BillingLiveResponseDto } from '@/lib/schem
 import { getBillingSummary } from '@/server/services/billing-summary.service';
 import { getCompensationSummary } from '@/server/services/instructor-compensation.service';
 import { getNegativeBalanceSummary } from '@/server/services/accounts.service';
-import { listTransactions } from '@/server/services/transactions.service';
+import { readBillingLedgerPage } from '@/server/services/billing-ledger.service';
 import { projectBillingCompensation, projectBillingNegativeBalances } from '@/lib/billing-live';
 
 /** Reuse the page's authorized readers to reconcile all ledger surfaces after a write. */
@@ -11,17 +11,12 @@ export const GET = apiRoute({
   querySchema: billingLiveQuerySchema,
   handle: async ({ actor, query }): Promise<BillingLiveResponseDto> => {
     const asOf = new Date();
-    const [firstPage, summary, compensation, negativeBalances] = await Promise.all([
-      listTransactions(actor, query),
+    const [transactions, summary, compensation, negativeBalances] = await Promise.all([
+      readBillingLedgerPage(actor, query),
       getBillingSummary(actor, asOf),
       getCompensationSummary(actor),
       getNegativeBalanceSummary(actor),
     ]);
-    const lastPage = Math.max(1, Math.ceil(firstPage.total / firstPage.pageSize));
-    const transactions = query.page > lastPage
-      ? await listTransactions(actor, { ...query, page: lastPage })
-      : firstPage;
-
     return {
       asOf: asOf.toISOString(),
       transactions,

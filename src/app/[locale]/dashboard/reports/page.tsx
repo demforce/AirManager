@@ -67,6 +67,8 @@ export default async function ReportsPage({ params, searchParams }: PageProps) {
 
   const labels: ReportsLabels = {
     charts: {
+      monthlyData: t('charts.monthlyData'),
+      month: t('charts.month'),
       revenue: { title: t('charts.revenue.title'), sub: t('charts.revenue.sub', { count: chartCount }) },
       hours: { title: t('charts.hours.title'), sub: t('charts.hours.sub', { count: chartCount }) },
       fleet: { title: t('charts.fleet.title'), sub: t('charts.fleet.sub', { period: periodLabel }), empty: t('charts.fleet.empty') },

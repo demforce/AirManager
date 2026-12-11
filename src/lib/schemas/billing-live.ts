@@ -17,10 +17,36 @@ export const billingLiveQuerySchema = z.object({
   unattributed: ledgerQuery.unattributed,
 }).strict();
 
+export const BILLING_PAGE_SIZE = 20;
+export const billingLedgerQuerySchema = billingLiveQuerySchema.extend({
+  pageSize: z.coerce.number().int().min(BILLING_PAGE_SIZE).max(BILLING_PAGE_SIZE).default(BILLING_PAGE_SIZE),
+}).refine(query => !query.from || !query.to || query.from <= query.to, {
+  message: 'from must not be after to',
+  path: ['to'],
+});
+export const filteredTransactionsQuerySchema = billingLiveQuerySchema.omit({ page: true, pageSize: true }).extend({
+  locale: z.enum(['it', 'en']),
+}).refine(query => !query.from || !query.to || query.from <= query.to, {
+  message: 'from must not be after to',
+  path: ['to'],
+});
+export type FilteredTransactionsQuery = z.infer<typeof filteredTransactionsQuerySchema>;
+
+const fingerprintSchema = z.string().regex(/^[0-9a-f]{64}$/);
+export const billingLedgerPageSchema = transactionListResponseSchema.extend({ fingerprint: fingerprintSchema });
+export const visibleTransactionsQuerySchema = billingLiveQuerySchema.omit({ pageSize: true }).extend({
+  locale: z.enum(['it', 'en']),
+  fingerprint: fingerprintSchema,
+}).refine(query => !query.from || !query.to || query.from <= query.to, {
+  message: 'from must not be after to',
+  path: ['to'],
+});
+export type VisibleTransactionsQuery = z.infer<typeof visibleTransactionsQuerySchema>;
+
 /** GET /api/v1/billing-view: the same authorized readers as the Billing page, projected to its visible fields. */
 export const billingLiveSnapshotSchema = z.object({
   asOf: z.iso.datetime(),
-  transactions: transactionListResponseSchema,
+  transactions: billingLedgerPageSchema,
   summary: z.object({
     result: z.object({ revenueCents: z.number().int(), costCents: z.number().int(), netCents: z.number().int() }),
     treasury: z.object({

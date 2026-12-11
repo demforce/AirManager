@@ -1,3 +1,4 @@
+import { accessRecipientAllowed, emailAccessSelected } from '@/server/auth/email-access-mode';
 import { createHash, randomUUID } from 'node:crypto';
 import { singleMailbox } from '@/lib/schemas/email-trial';
 import { authorize, type Actor } from '@/server/auth/rbac';
@@ -49,7 +50,8 @@ export async function submitAddressChange(step: Step, raw: unknown, proposed?: u
         include: { user: { include: { emailVerification: true } } } });
       if (!intent || !credentialEligible(intent.user, step) || !await accountMailboxUncontested(tx, token.userId, intent.user.email)) return false;
       const email = candidate ?? openCandidate(intent);
-      if (!email || email === intent.user.email || !await candidateMailboxAvailable(tx, token.userId, intent.user.personId, email)) return false;
+      if (!email || email === intent.user.email || (emailAccessSelected() && !accessRecipientAllowed(email))
+        || !await candidateMailboxAvailable(tx, token.userId, intent.user.personId, email)) return false;
       const now = await databaseNow(tx);
       if (intent.expiresAt <= now) return false;
       const consumed = await tx.authToken.updateMany({ where: { id: token.id, usedAt: null, expiresAt: { gt: now } }, data: { usedAt: now } });

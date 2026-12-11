@@ -1,4 +1,4 @@
-import { PICKER_LIMIT } from '@/lib/picker';
+import { getLogbookReference } from '@/server/services/registry-reference.service';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { KPI } from '@/components/ui/kpi';
 import { Link, redirect } from '@/i18n/navigation';
@@ -10,15 +10,14 @@ import type { FlightTypeDto } from '@/lib/schemas/flights';
 import { formatMinutes } from '@/lib/time';
 import { canOfferBookingCreate } from '@/lib/booking-create-eligibility';
 import { hasPermission } from '@/server/auth/rbac';
-import { getSessionActor } from '@/server/auth/session';
+import { getRegistryActor } from '../registry-actor';
 import { NotFoundError } from '@/server/services/errors';
-import { getAircraft, listAircraft } from '@/server/services/aircraft.service';
-import { getAirfieldBranding } from '@/server/services/app-settings.service';
+import { getAircraft } from '@/server/services/aircraft.service';
 import { getFlightTotals, listFlights } from '@/server/services/flights.service';
-import { listPeople } from '@/server/services/people.service';
 import { getOwnInstructorProfileId } from '@/server/services/bookings.service';
 import { getMe } from '@/server/services/me.service';
-import { LogbookConsole, type LogbookFilters } from './logbook-console';
+import type { LogbookFilters } from './logbook-console';
+import { LogbookView } from './logbook-reference';
 
 type PageProps = {
   params: Promise<{ locale: string }>;
@@ -72,7 +71,7 @@ export default async function LogbookPage({ params, searchParams }: PageProps) {
   const sp = await searchParams;
   setRequestLocale(locale);
 
-  const actor = await getSessionActor();
+  const actor = await getRegistryActor();
   if (!actor) {
     redirect({ href: '/login', locale });
     return;
@@ -99,51 +98,29 @@ export default async function LogbookPage({ params, searchParams }: PageProps) {
       ? instructorPersonIdParam
       : undefined;
 
-  const branding = await getAirfieldBranding();
-
-  let aircraftOptions: { id: string; registration: string; status: 'OPERATIONAL' | 'OUT_OF_SERVICE'; statusReason: string | null }[] = [];
-  // Story 14.3, AC 2: `profiles` (active-only, pilot/student) travels with
-  // the person picker's options so `FlightEditor` can force/lock Tipo volo
-  // to SCHOOL for a person with only an active student profile.
-  let personOptions: { id: string; firstName: string; lastName: string; profiles: { pilot: boolean; student: boolean } }[] = [];
-  let instructorOptions: { id: string; firstName: string; lastName: string }[] = [];
-  let aircraftFilterOptions: { id: string; registration: string; archived: boolean }[] = [];
-
-  if (canManage) {
-    const aircraftResult = await listAircraft(actor, { page: 1, pageSize: PICKER_LIMIT + 1, includeArchived: true });
-    const pilotStudentResult = await listPeople(actor, { page: 1, pageSize: PICKER_LIMIT + 1, profile: 'pilot-or-student', includeArchived: false });
-    const instructorResult = await listPeople(actor, { page: 1, pageSize: PICKER_LIMIT + 1, profile: 'instructor', includeArchived: false });
-
-    const activeAircraft = await listAircraft(actor, { page: 1, pageSize: PICKER_LIMIT + 1, includeArchived: false });
-    aircraftOptions = activeAircraft.items
-      .filter((aircraft) => aircraft.archivedAt === null)
-      // Story AOG-1a, AC 12: `status`/`statusReason` travel so the picker can NAME a grounded aircraft (still selectable — the deroga exists).
-      .map((aircraft) => ({ id: aircraft.id, registration: aircraft.registration, status: aircraft.status, statusReason: aircraft.statusReason }));
-    aircraftFilterOptions = aircraftResult.items.map((aircraft) => ({
-      id: aircraft.id,
-      registration: aircraft.registration,
-      archived: aircraft.archivedAt !== null,
-    }));
-    if (aircraftId && !aircraftFilterOptions.some((option) => option.id === aircraftId)) {
-      try {
-        const current = await getAircraft(actor, aircraftId);
-        aircraftFilterOptions.push({ id: current.id, registration: current.registration, archived: current.archivedAt !== null });
-      } catch (error) {
-        if (!(error instanceof NotFoundError)) throw error;
-      }
+  // A bookmarked aircraft can be archived or outside the retained picker page.
+  const referenceRead = canManage ? getLogbookReference(actor) : Promise.resolve(undefined);
+  const selectedAircraftRead = aircraftId ? referenceRead.then(async (reference) => {
+    const option = reference?.options.aircraftFilterOptions.find(({ id }) => id === aircraftId);
+    if (option) return option;
+    try {
+      const { id, registration, archivedAt } = await getAircraft(actor, aircraftId);
+      return { id, registration, archived: archivedAt !== null };
+    } catch (error) {
+      if (!(error instanceof NotFoundError)) throw error;
+      return undefined;
     }
-    personOptions = pilotStudentResult.items.map((person) => ({
-      id: person.id,
-      firstName: person.firstName,
-      lastName: person.lastName,
-      profiles: { pilot: person.profiles.pilot, student: person.profiles.student },
-    }));
-    instructorOptions = instructorResult.items.map((person) => ({ id: person.id, firstName: person.firstName, lastName: person.lastName }));
-  }
+  }) : undefined;
 
   const flightsQuery = { pageSize: FLIGHTS_PAGE_SIZE, dateFrom, dateTo, aircraftId, personId, personQuery, instructorPersonId, flightType };
   let page = Math.max(1, Number.parseInt(sp.page ?? '1', 10) || 1);
-  let flightsResult = await listFlights(actor, { ...flightsQuery, page });
+  const [firstPage, totals, selectedAircraft, reference] = await Promise.all([
+    listFlights(actor, { ...flightsQuery, page }),
+    getFlightTotals(actor, { ...flightsQuery, page }),
+    selectedAircraftRead,
+    referenceRead,
+  ]);
+  let flightsResult = firstPage;
   const lastPage = Math.max(1, Math.ceil(flightsResult.total / FLIGHTS_PAGE_SIZE));
   if (page > lastPage) {
     page = lastPage;
@@ -151,13 +128,11 @@ export default async function LogbookPage({ params, searchParams }: PageProps) {
   }
   const totalPages = Math.max(1, Math.ceil(flightsResult.total / FLIGHTS_PAGE_SIZE));
 
-  // The totals cover every matching flight, regardless of the requested page.
-  const totals = await getFlightTotals(actor, { ...flightsQuery, page });
-
   // ISO-serialize (AD-8) — same fields as the legacy page.
   const items = flightsResult.items.map((flight) => ({
     ...flight,
     createdAt: flight.createdAt.toISOString(),
+    updatedAt: flight.updatedAt.toISOString(),
     takeoffAt: flight.takeoffAt ? flight.takeoffAt.toISOString() : null,
     landingAt: flight.landingAt ? flight.landingAt.toISOString() : null,
     // Same ISO-serialize treatment as the other `Date` fields (API data, never shown — A10).
@@ -245,7 +220,10 @@ export default async function LogbookPage({ params, searchParams }: PageProps) {
         <KPI label={t('kpi.revenue')} value={formatCents(totals.revenueCents, displayLocale)} />
       </div>
 
-      <LogbookConsole
+      <LogbookView
+        userId={actor.userId}
+        referenceVersion={reference?.version}
+        selectedAircraft={selectedAircraft}
         key={JSON.stringify({ page, ...exportFilters })}
         canManage={canManage}
         canBookFlight={canBookFlight}
@@ -257,11 +235,6 @@ export default async function LogbookPage({ params, searchParams }: PageProps) {
         totalPages={totalPages}
         filters={filters}
         instructorPersonId={instructorPersonId ?? ''}
-        aircraftOptions={aircraftOptions}
-        personOptions={personOptions}
-        instructorOptions={instructorOptions}
-        aircraftFilterOptions={aircraftFilterOptions}
-        airfieldName={branding.name}
         moneyLocale={displayLocale}
         locale={displayLocale}
         exportHref={exportHref}
@@ -333,6 +306,7 @@ export default async function LogbookPage({ params, searchParams }: PageProps) {
               soloModes: { dual: t('editor.fields.soloModes.dual'), solo: t('editor.fields.soloModes.solo') },
               noCharge: t('editor.fields.noCharge'),
               noChargeModes: { charged: t('editor.fields.noChargeModes.charged'), noCharge: t('editor.fields.noChargeModes.noCharge') },
+              chargeHint: t('editor.fields.chargeHint'),
               noChargeHint: t('editor.fields.noChargeHint'),
               studentOnlyHint: t('editor.fields.studentOnlyHint'),
               // `t.raw`: the {type} placeholder is filled CLIENT-side by the editor —

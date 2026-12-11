@@ -1,17 +1,16 @@
-import { PICKER_LIMIT } from '@/lib/picker';
+import { getCurrencySettings, getMembershipFeeCents } from '@/server/services/app-settings.service';
+import { getExpiryReference } from '@/server/services/registry-reference.service';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { redirect } from '@/i18n/navigation';
 import { buildExportHref, buildPdfExportHref } from '@/lib/export-href';
 import { EXPORT_MAX_ROWS, PDF_EXPORT_MAX_ROWS } from '@/lib/export-caps';
 import type { ExpiryItemDto, ExpiryWindowDto, RegistryCategoryDto } from '@/lib/schemas/expiries';
 import { hasPermission } from '@/server/auth/rbac';
-import { getSessionActor } from '@/server/auth/session';
-import { getMembershipFeeCents } from '@/server/services/app-settings.service';
+import { getRegistryActor } from '../registry-actor';
 import { getExpiryTierCounts, getExpiryWindowCounts, listAllExpiries, listPersonExpiries, type ExpiryListItem } from '@/server/services/expiries.service';
-import { listExpiryTypes } from '@/server/services/expiry-types.service';
-import { listPeople } from '@/server/services/people.service';
 import { MyExpiries } from './my-expiries';
-import { ScadenzeConsole, type ScadenzeFilters } from './scadenze-console';
+import type { ScadenzeFilters } from './scadenze-console';
+import { ScadenzeRegistry } from './scadenze-reference';
 
 type PageProps = {
   params: Promise<{ locale: string }>;
@@ -59,7 +58,7 @@ export default async function ExpiriesPage({ params, searchParams }: PageProps) 
   const sp = await searchParams;
   setRequestLocale(locale);
 
-  const actor = await getSessionActor();
+  const actor = await getRegistryActor();
   if (!actor) {
     redirect({ href: '/login', locale });
     return;
@@ -84,17 +83,6 @@ export default async function ExpiriesPage({ params, searchParams }: PageProps) 
     const expiryTypeId = sp.expiryTypeId || undefined;
     const personQuery = sp.personQuery || undefined;
 
-    const peopleResult = await listPeople(actor, { page: 1, pageSize: PICKER_LIMIT + 1, profile: 'pilot-or-student', includeArchived: false });
-    const personOptions = peopleResult.items.map((person) => ({ id: person.id, firstName: person.firstName, lastName: person.lastName }));
-
-    const allTypes = await listExpiryTypes(actor, { includeInactive: false });
-    // `kind` lets the console offer only the types of the chosen category (story 19.7b, AD-3).
-    const typeOptions = allTypes.map((type) => ({ id: type.id, name: type.name, kind: type.kind }));
-
-    const tierCounts = await getExpiryTierCounts(actor);
-    const windowCounts = await getExpiryWindowCounts(actor, { category, expiryTypeId, personQuery, page: 1, pageSize: REGISTRY_PAGE_SIZE });
-    const membershipFeeCents = await getMembershipFeeCents(actor);
-
     const registryQuery = {
       ...(window !== 'all' ? { window } : {}),
       category,
@@ -103,11 +91,19 @@ export default async function ExpiriesPage({ params, searchParams }: PageProps) 
       pageSize: REGISTRY_PAGE_SIZE,
     };
     let page = Math.max(1, Number.parseInt(sp.page ?? '1', 10) || 1);
-    let registryResult = await listAllExpiries(actor, { ...registryQuery, page });
+    const currency = getCurrencySettings();
+    const [firstPage, windowCounts, tierCounts, membershipFeeCents, reference] = await Promise.all([
+      currency.then(settings => listAllExpiries(actor, { ...registryQuery, page }, settings)),
+      currency.then(settings => getExpiryWindowCounts(actor, { category, expiryTypeId, personQuery, page: 1, pageSize: REGISTRY_PAGE_SIZE }, settings)),
+      currency.then(settings => getExpiryTierCounts(actor, settings)),
+      getMembershipFeeCents(actor),
+      getExpiryReference(actor),
+    ]);
+    let registryResult = firstPage;
     const registryLastPage = Math.max(1, Math.ceil(registryResult.total / REGISTRY_PAGE_SIZE));
     if (page > registryLastPage) {
       page = registryLastPage;
-      registryResult = await listAllExpiries(actor, { ...registryQuery, page });
+      registryResult = await listAllExpiries(actor, { ...registryQuery, page }, await currency);
     }
     const registryTotalPages = Math.max(1, Math.ceil(registryResult.total / REGISTRY_PAGE_SIZE));
 
@@ -133,29 +129,21 @@ export default async function ExpiriesPage({ params, searchParams }: PageProps) 
     );
 
     return (
-      <main className="page fold-expiries">
-        <div className="page-head">
-          <div className="page-title-block">
-            <h1 className="fold-duplicate-title">{t('title')}</h1>
-            <div className="sub">{t('sub', { count: tierCounts.expired + tierCounts.within7 + tierCounts.within30 + tierCounts.within60 })}</div>
-          </div>
-        </div>
-
-        <ScadenzeConsole
+        <ScadenzeRegistry
+          userId={actor.userId}
+          referenceVersion={reference.version}
+          tierCounts={tierCounts}
+          membershipFeeCents={membershipFeeCents}
           items={registryResult.items}
           currencyDetails={currencyDetails}
           page={page}
           totalPages={registryTotalPages}
           totalShown={registryResult.total}
-          tierCounts={tierCounts}
           windowCounts={windowCounts}
           filters={filters}
-          typeOptions={typeOptions}
-          personOptions={personOptions}
           canTriggerReminders={canTriggerReminders}
           canForce={hasPermission(actor, 'requirements.force')}
           canChargeMembershipFee={canChargeMembershipFee}
-          membershipFeeCents={membershipFeeCents}
           exportHref={exportHref}
           exportPdfHref={exportPdfHref}
           exportPdfUnavailable={registryResult.total > PDF_EXPORT_MAX_ROWS ? tExport('pdfRowsTooLarge', { max: PDF_EXPORT_MAX_ROWS }) : undefined}
@@ -262,7 +250,6 @@ export default async function ExpiriesPage({ params, searchParams }: PageProps) 
             },
           }}
         />
-      </main>
     );
   }
 

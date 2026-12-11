@@ -18,7 +18,9 @@ export function credentialAction(locale: AppLocale, purpose: CredentialPurpose, 
   if (link.protocol !== 'https:' && !(link.protocol === 'http:' && (!trial || local))) throw invalid();
   if (trial) {
     const expectedPurpose = trialActionModes[purpose];
-    if (link.pathname !== `/${locale}/email-access` || link.searchParams.get('purpose') !== expectedPurpose || !link.hash.slice(1)) throw invalid();
+    const mode = link.searchParams.get('purpose');
+    const allowedMode = mode === expectedPurpose || (purpose === 'LOGIN_LINK' && mode === 'first-login');
+    if (link.pathname !== `/${locale}/email-access` || !allowedMode || !link.hash.slice(1)) throw invalid();
   } else if (!['/set-password', `/${locale}/set-password`].includes(link.pathname) || !link.searchParams.get('token') || link.hash) {
     throw invalid();
   }

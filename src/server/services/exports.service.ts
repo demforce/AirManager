@@ -8,18 +8,20 @@ import { formatCents, formatSignedCents } from '@/lib/money';
 import { APP_TIMEZONE, formatDateOnly, formatDateTime, formatMinutes, formatTimeOfDay } from '@/lib/time';
 import type { AccountStatementPdfQuery, ListAccountMovementsQuery } from '@/lib/schemas/accounts';
 import type { ListAircraftQuery } from '@/lib/schemas/aircraft';
+import { BILLING_PAGE_SIZE, type FilteredTransactionsQuery, type VisibleTransactionsQuery } from '@/lib/schemas/billing-live';
 import type { ListBookingsQuery } from '@/lib/schemas/bookings';
 import type { CashReportPdfQuery, ListCashMovementsQuery } from '@/lib/schemas/cash';
 import type { ListAllExpiriesQuery } from '@/lib/schemas/expiries';
 import type { ListFlightsQuery } from '@/lib/schemas/flights';
 import type { InstructorCompensationQuery } from '@/lib/schemas/instructor-compensation';
 import type { ListPeopleQuery } from '@/lib/schemas/people';
-import { ledgerClubAmountCents, type ListTransactionsQuery } from '@/lib/schemas/transactions';
+import { ledgerClubAmountCents, type ListTransactionsQuery, type TransactionRowDto } from '@/lib/schemas/transactions';
 import { dateOnlyInZone, todayDateOnlyInZone } from '@/lib/zoned-time';
 import { hasPermission, type Actor } from '@/server/auth/rbac';
 import { listAccountMovements, type AccountStatementResult } from './accounts.service';
 import { listAircraft, sumFlightMinutesByAircraft } from './aircraft.service';
 import { getAirfieldBranding } from './app-settings.service';
+import { billingExportFingerprint } from './billing-export-fingerprint';
 import { listBookings } from './bookings.service';
 import { getCashReport, listCashMovements } from './cash.service';
 import { ValidationError } from './errors';
@@ -27,7 +29,7 @@ import { listAllExpiries } from './expiries.service';
 import { listFlights } from './flights.service';
 import { getCompensationSummary } from './instructor-compensation.service';
 import { getPerson, listPeople } from './people.service';
-import { listTransactions } from './transactions.service';
+import { listTransactions, readTransactionExportRows } from './transactions.service';
 
 /**
  * Excel export service (story 10.1, AC 1/2/3/4; FR-39; spine :227) — one
@@ -68,10 +70,14 @@ async function loadMessages(locale: AppLocale): Promise<Messages> {
   return (await import(`../../../messages/${locale}.json`)).default as Messages;
 }
 
+function exportTooLargeError() {
+  return new ValidationError('Too many rows match the current filters for an export — narrow them and try again.', undefined, 'EXPORT_TOO_LARGE');
+}
+
 /** Shared by both caps below — a plain, directly testable predicate (unit T2/T4) rather than duplicated inline per export function. */
 function assertWithinCap(total: number, cap: number): void {
   if (total > cap) {
-    throw new ValidationError('Too many rows match the current filters for an export — narrow them and try again.', undefined, 'EXPORT_TOO_LARGE');
+    throw exportTooLargeError();
   }
 }
 
@@ -128,11 +134,13 @@ async function toPdfExport<T>(
   columns: PdfColumn<T>[],
   rows: T[],
   totals: PdfTotal[] | undefined,
+  layout: { cellPadding?: number } = {},
 ): Promise<PdfExport> {
   const messages = await loadMessages(locale);
   const tPdf = createTranslator({ locale, messages, namespace: 'PdfExport' });
 
   const buffer = await renderReportPdf({
+    ...layout,
     branding,
     title,
     subtitle,
@@ -402,41 +410,66 @@ export async function exportTransactionsXlsx(actor: Actor, query: ListTransactio
   assertWithinExportCap(result.total);
 
   const locale = resolveLocale(query);
+  const { title, columns } = await transactionExportColumns(locale, false);
+  return toXlsxExport('transactions', title, columns, result.items);
+}
+
+/** Reread with the ledger's own permission and filters. Render exactly the DTOs compared here. */
+export async function exportVisibleTransactions(actor: Actor, query: VisibleTransactionsQuery, format: 'pdf' | 'xlsx') {
+  const { fingerprint, locale, ...filters } = query;
+  const page = await listTransactions(actor, { ...filters, pageSize: BILLING_PAGE_SIZE });
+  if (billingExportFingerprint(page.items) !== fingerprint) return null;
+
+  return renderTransactionDownload(locale, format, page.items);
+}
+
+export async function exportFilteredTransactions(actor: Actor, query: FilteredTransactionsQuery, format: 'pdf' | 'xlsx') {
+  const { locale, ...filters } = query;
+  const cap = format === 'pdf' ? PDF_EXPORT_MAX_ROWS : EXPORT_MAX_ROWS;
+  const rows = await readTransactionExportRows(actor, filters, cap);
+  if (rows === null) throw exportTooLargeError();
+  return renderTransactionDownload(locale, format, rows);
+}
+
+async function renderTransactionDownload(locale: AppLocale, format: 'pdf' | 'xlsx', rows: TransactionRowDto[]) {
+  const { title, columns } = await transactionExportColumns(locale, true);
+  if (format === 'xlsx') return toXlsxExport('transactions', title, columns, rows);
+
+  const pdfColumns: PdfColumn<TransactionRowDto>[] = columns.map(column => ({
+    header: column.header,
+    width: column.pdfWidth,
+    value: row => {
+      const value = column.value(row);
+      return typeof value === 'number' ? formatCents(Math.round(value * 100), locale) : value ?? '—';
+    },
+  }));
+  return toPdfExport('transactions', locale, await getAirfieldBranding(), title, null, pdfColumns, rows, undefined, { cellPadding: 2.5 });
+}
+
+/** Billing downloads use the same eight table columns. The legacy Excel retains its original cell text. */
+async function transactionExportColumns(locale: AppLocale, tableLabels: boolean) {
   const messages = await loadMessages(locale);
   const t = createTranslator({ locale, messages, namespace: 'BillingPage' });
-  const tType = createTranslator({ locale, messages, namespace: 'AccountStatementPage' });
 
-  function statusLabel(row: (typeof result.items)[number]): string {
-    if (row.reversed) return t('table.statusOptions.reversed');
-    if (row.reversal) return t('table.statusOptions.reversal');
-    return t('table.statusOptions.registered');
+  function kindText(row: TransactionRowDto): string {
+    return row.source === 'ACCOUNT' && Object.hasOwn(ACCOUNT_MOVEMENT_TYPE_KEYS, row.kind)
+      ? t(`table.kinds.${row.kind as keyof typeof ACCOUNT_MOVEMENT_TYPE_KEYS}`)
+      : row.kind;
   }
-
-  function methodLabel(row: (typeof result.items)[number]): string | null {
-    if (!row.method) return null;
-    if (row.method === 'BANK_TRANSFER') return t('table.methods.BANK_TRANSFER');
-    if (row.method === 'POS') return t('table.methods.POS');
-    return t('table.methods.CASH');
-  }
-
-  /** The granular label (raw AccountMovementType or CashCategory name) — folded into Descrizione (story Billing-2), same as the console's own `kindLabel`: Tipo now carries the coarse bookType instead. */
-  function kindText(row: (typeof result.items)[number]): string {
-    return row.source === 'ACCOUNT' ? tType(`movementType.${ACCOUNT_MOVEMENT_TYPE_KEYS[row.kind as keyof typeof ACCOUNT_MOVEMENT_TYPE_KEYS]}`) : row.kind;
-  }
-
-  const columns: ExportColumn<(typeof result.items)[number]>[] = [
-    { header: t('table.date'), value: (row) => formatDateOnly(row.date, locale) },
-    { header: t('table.pilot'), value: (row) => row.personName },
-    { header: t('table.type'), value: (row) => t(`table.bookTypes.${row.bookType}`) },
-    { header: t('table.description'), value: (row) => (row.description ? `${kindText(row)} — ${row.description}` : kindText(row)) },
-    { header: t('table.method'), value: methodLabel },
-    // Review F7: club perspective, the SAME shared helper the console's own Entrate/Uscite cells call — never a second copy of the split.
-    { header: t('table.entrate'), value: (row) => (ledgerClubAmountCents(row) > 0 ? ledgerClubAmountCents(row) / 100 : null), numFmt: MONEY_NUM_FMT },
-    { header: t('table.uscite'), value: (row) => (ledgerClubAmountCents(row) < 0 ? -ledgerClubAmountCents(row) / 100 : null), numFmt: MONEY_NUM_FMT },
-    { header: t('table.status'), value: statusLabel },
+  const columns: (ExportColumn<TransactionRowDto> & { pdfWidth: number })[] = [
+    { header: t('table.date'), pdfWidth: 54, value: row => formatDateOnly(row.date, locale) },
+    { header: t('table.pilot'), pdfWidth: 64, value: row => row.personName },
+    { header: t('table.type'), pdfWidth: 55, value: row => {
+      const label = t(`table.bookTypes.${row.bookType}`);
+      return tableLabels && (row.bookType === 'DEPOSIT' || row.bookType === 'TRANSFER') ? `${label} — ${t('table.noResultImpact')}` : label;
+    } },
+    { header: t('table.description'), pdfWidth: 125, value: row => row.description ? `${kindText(row)} — ${row.description}` : kindText(row) },
+    { header: t('table.method'), pdfWidth: 57, value: row => row.method ? t(`table.methods.${row.method}`) : tableLabels && row.source === 'CASH' ? t('mobile.unattributedMethod') : null },
+    { header: t('table.entrate'), pdfWidth: 56, value: row => ledgerClubAmountCents(row) > 0 ? ledgerClubAmountCents(row) / 100 : null, numFmt: MONEY_NUM_FMT },
+    { header: t('table.uscite'), pdfWidth: 56, value: row => ledgerClubAmountCents(row) < 0 ? -ledgerClubAmountCents(row) / 100 : null, numFmt: MONEY_NUM_FMT },
+    { header: t('table.status'), pdfWidth: 56, value: row => t(`table.statusOptions.${row.reversed ? 'reversed' : row.reversal ? 'reversal' : 'registered'}`) },
   ];
-
-  return toXlsxExport('transactions', t('table.cardTitle'), columns, result.items);
+  return { title: t('table.cardTitle'), columns };
 }
 
 // --- Expiries dashboard (`GET /api/v1/expiries`) ----------------------------
@@ -626,27 +659,20 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
   const t = createTranslator({ locale, messages, namespace: 'FlightsPage' });
   const flightTypeLabels = { private: t('form.flightTypes.private'), school: t('form.flightTypes.school') };
 
-  // Story 11.3 (AC 3): relative `width` weights, NOT equal `flex:1` anymore —
-  // found via the real-PDF render check (Dev Notes, T3): with 12 equal
-  // columns (up from 9 pre-11.3) an unbreakable token wider than its column
-  // — a bare `DD/MM/YYYY` date, an aircraft registration, react-pdf cannot
-  // hyphenate either — silently overflows into the next column instead of
-  // wrapping. Weights below give the widest content (date, aircraft, route,
-  // person/instructor/PIC names) more room, borrowed from columns that are
-  // always short (duration `H:MM`, movements `N / N`); declared deviation
-  // from equal-flex (Dev Notes explicitly allows this "SOLO se la verifica
-  // leggibilità lo impone").
+  // A4 portrait has 523 pt of table width. These weights leave room for the
+  // longest IT/EN header word at 9 pt, a full date and common airfield names.
   const columns: PdfColumn<(typeof result.items)[number]>[] = [
-    { header: t('list.table.date'), value: (row) => formatDateOnly(row.flightDate, locale), width: 1.4 },
-    { header: t('list.table.aircraft'), value: (row) => row.aircraft.registration, width: 1.3 },
-    { header: t('list.table.person'), value: (row) => `${row.person.lastName} ${row.person.firstName}`, width: 1.1 },
+    { header: t('list.table.date'), value: (row) => formatDateOnly(row.flightDate, locale), width: 52 },
+    { header: t('list.table.aircraft'), value: (row) => row.aircraft.registration, width: 46 },
+    { header: t('list.table.person'), value: (row) => `${row.person.lastName} ${row.person.firstName}`, width: 47 },
     {
       header: t('list.table.instructor'),
       value: (row) => (row.instructor ? `${row.instructor.lastName} ${row.instructor.firstName}` : ''),
-      width: 1.1,
+      width: 49,
     },
     {
       header: t('list.table.type'),
+      width: 39,
       value: (row) => flightTypeLabel(row.flightType, flightTypeLabels) + (row.isSolo ? ` — ${t('list.table.soloSuffix')}` : ''),
     },
     // Compact columns (equal-flex A4 columns leave no room for the xlsx
@@ -658,7 +684,7 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
     {
       header: t('list.table.route'),
       value: (row) => (row.departureAirfield && row.arrivalAirfield ? `${row.departureAirfield} -> ${row.arrivalAirfield}` : ''),
-      width: 1.3,
+      width: 65,
     },
     {
       // Space around the en-dash (unlike the registry's bare `–`, story 11.2's
@@ -668,11 +694,11 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
       header: t('list.table.times'),
       value: (row) =>
         row.takeoffAt && row.landingAt ? `${formatTimeOfDay(row.takeoffAt, locale)} – ${formatTimeOfDay(row.landingAt, locale)}` : '',
-      width: 1.1,
+      width: 37,
     },
-    { header: t('list.table.duration'), value: (row) => formatMinutes(row.minutes), width: 0.6 },
+    { header: t('list.table.duration'), value: (row) => formatMinutes(row.minutes), width: 44 },
     // `takeoffs`/`landings` are NEVER null on the wire (story 11.1) — replaces the old `landings`-only column.
-    { header: t('list.table.movements'), value: (row) => `${row.takeoffs} / ${row.landings}`, width: 0.7 },
+    { header: `${t('list.table.takeoffs')} / ${t('list.table.landings')}`, value: (row) => `${row.takeoffs} / ${row.landings}`, width: 49.5 },
     {
       // Story 11.3 (AC 4): SAME shared `flightPicPerson` derivation as the xlsx export/registry.
       header: t('list.table.pic'),
@@ -680,9 +706,9 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
         const pic = flightPicPerson(row);
         return pic ? `${pic.lastName} ${pic.firstName}` : '';
       },
-      width: 1.1,
+      width: 46,
     },
-    { header: t('list.table.amount'), value: (row) => formatCents(row.breakdown.totalAmountCents, locale), width: 1.1 },
+    { header: t('list.table.amount'), value: (row) => formatCents(row.breakdown.totalAmountCents, locale), width: 48.5 },
   ];
 
   // Totals over EVERY row this export actually carries (AC 2, Dev Notes:
@@ -696,7 +722,7 @@ export async function exportFlightsPdf(actor: Actor, query: ListFlightsQuery): P
   return toPdfExport('flights', locale, branding, t('title'), subtitle, columns, result.items, [
     { label: t('pdf.totalDuration'), value: formatMinutes(totalMinutes) },
     { label: t('pdf.totalAmount'), value: formatCents(totalAmountCents, locale) },
-  ]);
+  ], { cellPadding: 2.5 });
 }
 
 // --- Expiry dashboard (`GET /api/v1/expiries/pdf`) --------------------------

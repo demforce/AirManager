@@ -1,3 +1,6 @@
+import { previewBuildProfile } from '@/lib/private-preview-profile.mjs';
+import { stageEnrollmentSelect, stagedAccount } from './staged-enrollment';
+import { accessMailbox, accessRecipientAllowed, emailAccessSelected } from './email-access-mode';
 import type { User as NextAuthUser } from 'next-auth';
 import { loginSchema } from '@/lib/schemas/login';
 import { prisma } from '@/server/db/prisma';
@@ -27,6 +30,7 @@ async function getTimingDummyHash(): Promise<string> {
 export async function authorizeCredentials(
   rawCredentials: unknown, ip: string | null = null, provider?: 'admin-password',
 ): Promise<NextAuthUser | null> {
+  if (!provider && emailAccessSelected()) return null;
   if (!provider) return verifyCredentials(rawCredentials, ip);
   let outcome: 'denied' | 'allowed' | 'error' = 'error';
   let actorId: string | undefined;
@@ -44,11 +48,16 @@ export async function authorizeCredentials(
 }
 
 async function verifyCredentials(rawCredentials: unknown, ip: string | null, provider?: 'admin-password'): Promise<NextAuthUser | null> {
+  // The isolated HTTPS Preview has no independently verified outage signal.
+  if (previewBuildProfile(process.env) === 'email-stage') return null;
   const parsed = loginSchema.safeParse(rawCredentials);
   if (!parsed.success) {
     return null;
   }
   const { email, password } = parsed.data;
+  const gated = emailAccessSelected();
+  if (gated && (!provider || !accessMailbox()
+    || !await (await import('@/server/services/access-transport-health')).adminOutageAvailable())) return null;
 
   // TD-6, F2 (CWE-367): the reservation atomically checks BOTH caps and, if
   // under them, immediately records this as a failed attempt — BEFORE the
@@ -70,8 +79,9 @@ async function verifyCredentials(rawCredentials: unknown, ip: string | null, pro
     return null;
   }
 
-  const user = await prisma.user.findUnique({ where: { email }, include: { emailVerification: true } });
-  if (!user || !user.isActive || !user.passwordHash || (provider && !user.roles.includes('ADMIN'))
+  const user = await prisma.user.findUnique({ where: { email }, include: { emailVerification: true, ...stageEnrollmentSelect() } });
+  if (!user || stagedAccount(user) || !user.isActive || !user.passwordHash || (provider && !user.roles.includes('ADMIN'))
+    || (gated && (!verifiedTrialAddress(user) || !accessRecipientAllowed(user.email)))
     || (user.emailVerification && (!provider || !verifiedTrialAddress(user)))) {
     // Same outcome for "no such user", "inactive user", and "invited user
     // who hasn't set a password yet" (story 1.4: `passwordHash` is nullable)
@@ -88,6 +98,8 @@ async function verifyCredentials(rawCredentials: unknown, ip: string | null, pro
     return null;
   }
 
+  if (gated && (!await (await import('@/server/services/account-mailbox')).accountMailboxUncontested(prisma, user.id, user.email)
+    || !await (await import('@/server/services/access-transport-health')).adminOutageAvailable())) return null;
   await recordSuccessfulLogin(email, ip, provider);
 
   return {

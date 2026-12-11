@@ -7,7 +7,7 @@ import { adminPasswordSchema } from '@/lib/schemas/auth-tokens';
 import { Field, Input } from '@/components/ui/field';
 import { confirmMailbox, confirmMyPasswordChange, confirmNewAddress, confirmReactivation, proposeNewAddress, requestLink } from './actions';
 
-export function EmailAccessForm({ purpose, locale }: { purpose: 'verify' | 'login' | 'request' | 'reactivate' | 'change-current' | 'change-new' | 'change-password'; locale: string }) {
+export function EmailAccessForm({ purpose, locale, adminVerifiedMessage = 'adminVerified' }: { adminVerifiedMessage?: 'adminVerified' | 'adminVerifiedEmergency' | 'adminVerifiedStaging'; purpose: 'verify' | 'login' | 'first-login' | 'request' | 'reactivate' | 'change-current' | 'change-new' | 'change-password'; locale: string }) {
   const t = useTranslations('auth.emailTrial');
   const tPassword = useTranslations('auth.setPassword');
   const [needsPassword, setNeedsPassword] = useState(false);
@@ -30,6 +30,17 @@ export function EmailAccessForm({ purpose, locale }: { purpose: 'verify' | 'logi
     busy.current = true;
     setPending(true);
     try {
+      const choosingPassword = needsPassword || purpose === 'change-password' || purpose === 'first-login';
+      const password = choosingPassword ? form.get('password') : undefined;
+      if (choosingPassword) {
+        const parsed = adminPasswordSchema.safeParse(password);
+        if (!parsed.success) {
+          setPasswordError(parsed.error.issues.some(issue => issue.code === 'too_big') ? 'tooLong' : 'adminPolicy');
+          return;
+        }
+        if (password !== form.get('confirmPassword')) { setPasswordError('errorMismatch'); return; }
+      }
+      setPasswordError(null);
       if (purpose === 'request') {
         setOutcome(await requestLink(form) ? 'sent' : 'invalid');
       } else if (purpose === 'change-current' || purpose === 'change-new') {
@@ -41,17 +52,6 @@ export function EmailAccessForm({ purpose, locale }: { purpose: 'verify' | 'logi
         if (confirmed) token.current = '';
         setOutcome(confirmed ? 'reactivated' : 'invalid');
       } else if (purpose === 'verify' || purpose === 'change-password') {
-        const choosingPassword = needsPassword || purpose === 'change-password';
-        const password = choosingPassword ? form.get('password') : undefined;
-        if (choosingPassword) {
-          const parsed = adminPasswordSchema.safeParse(password);
-          if (!parsed.success) {
-            setPasswordError(parsed.error.issues.some(issue => issue.code === 'too_big') ? 'tooLong' : 'adminPolicy');
-            return;
-          }
-          if (password !== form.get('confirmPassword')) { setPasswordError('errorMismatch'); return; }
-        }
-        setPasswordError(null);
         if (purpose === 'change-password') {
           const result = await confirmMyPasswordChange(token.current, form);
           if (result === 'policy') { setPasswordError('adminBlocked'); return; }
@@ -73,7 +73,9 @@ export function EmailAccessForm({ purpose, locale }: { purpose: 'verify' | 'logi
           }
         }
       } else {
-        const result = await signIn('email-link', { email: form.get('email'), token: token.current, redirect: false });
+        const result = await signIn('email-link', { email: form.get('email'), token: token.current, redirect: false,
+          ...(purpose === 'first-login' && { newPassword: password, confirmPassword: form.get('confirmPassword') }),
+        });
         if (result?.ok && !result.error) {
           token.current = '';
           window.location.assign('/' + locale + '/dashboard');
@@ -82,9 +84,9 @@ export function EmailAccessForm({ purpose, locale }: { purpose: 'verify' | 'logi
     } catch { setOutcome('invalid'); }
     finally { busy.current = false; setPending(false); }
   }} style={{ display: 'grid', gap: 14 }}>
-    {(purpose === 'request' || purpose === 'login') && <Field label={t('email')}><Input type="email" name="email" autoComplete="email" required maxLength={254} /></Field>}
+    {(purpose === 'request' || purpose === 'login' || purpose === 'first-login') && <Field label={t('email')}><Input type="email" name="email" autoComplete="email" required maxLength={254} /></Field>}
     {purpose === 'change-current' && <Field label={t('newEmail')}><Input type="email" name="email" autoComplete="email" required maxLength={254} /></Field>}
-    {(needsPassword || purpose === 'change-password' && outcome !== 'passwordSaved') && <>
+    {(needsPassword || purpose === 'first-login' || purpose === 'change-password' && outcome !== 'passwordSaved') && <>
       <Field label={tPassword('passwordLabel')} hint={tPassword('adminPolicy')} error={passwordError === 'tooLong' ? t('passwordTooLong') : (passwordError === 'adminPolicy' || passwordError === 'adminBlocked') ? tPassword(passwordError) : undefined}>
         <Input type="password" name="password" autoComplete="new-password" autoFocus required aria-invalid={passwordError === 'adminPolicy' || passwordError === 'adminBlocked' || passwordError === 'tooLong'} />
       </Field>
@@ -93,6 +95,6 @@ export function EmailAccessForm({ purpose, locale }: { purpose: 'verify' | 'logi
       </Field>
     </>}
     <button type="submit" className="btn primary" disabled={pending || outcome === 'passwordSaved' || outcome === 'verified' || outcome === 'adminVerified' || outcome === 'reactivated' || outcome === 'changeCompleted' || outcome === 'changeSubmitted'}>{t(needsPassword ? 'verifyAdmin' : purpose)}</button>
-    {outcome && <p role="status">{t(outcome)}</p>}
+    {outcome && <p role="status">{t(outcome === 'adminVerified' ? adminVerifiedMessage : outcome)}</p>}
   </form>;
 }
