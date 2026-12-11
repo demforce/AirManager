@@ -2093,18 +2093,28 @@ test.describe('Booking privacy masking (Story 14.5, AC 1-6, ratifica R3)', () =>
     await expect(page.getByTestId('schedule-instructor-search')).toHaveCount(0);
 
     // --- Pilot: table ("Prenotazioni") ------------------------------------
-    // Review F2: NEVER assume page 1 — `FUTURE_DAY`'s own accumulated volume
-    // across every run of this file (65+ measured by the reviewer) routinely
-    // pushes either row past `BOOKINGS_PAGE_SIZE`; `findBookingRow` (module
-    // scope, hoisted from "Booking approval workflow UI" for exactly this)
-    // walks pages until it finds the row, same as every other lookup in this
-    // file that touches the shared `FUTURE_DAY` pile.
-    const ownTableRow = await findBookingRow(page, [aircraftMine.registration, me.person.firstName]);
-    await expect(ownTableRow).toContainText(me.person.firstName);
-
-    const otherTableRow = await findBookingRow(page, [aircraftOther.registration, 'Occupato']);
-    await expect(otherTableRow).toContainText('Occupato');
-    await expect(otherTableRow).not.toContainText(otherPilot.lastName);
+    // The schedule and the unfiltered table are already on screen. Read both
+    // fixture rows in a single pass, checking each on its actual page.
+    const pending = new Map<string, { visibleName: string; hiddenName?: string }>([
+      [aircraftMine.registration, { visibleName: me.person.firstName }],
+      [aircraftOther.registration, { visibleName: 'Occupato', hiddenName: otherPilot.lastName }],
+    ]);
+    while (pending.size > 0) {
+      const rows = page.getByTestId('booking-row');
+      await expect(rows.first()).toBeVisible();
+      for (const [registration, expected] of pending) {
+        const row = rows.filter({ hasText: registration });
+        if ((await row.count()) === 0) continue;
+        await expect(row).toContainText(expected.visibleName);
+        if (expected.hiddenName) await expect(row).not.toContainText(expected.hiddenName);
+        pending.delete(registration);
+      }
+      if (pending.size === 0) break;
+      const next = page.locator('[data-testid="booking-page-next"][aria-disabled="false"]');
+      if ((await next.count()) === 0) break;
+      await page.goto((await next.getAttribute('href'))!, { waitUntil: 'domcontentloaded' });
+    }
+    expect([...pending.keys()], 'fixture registrations missing from the booking list').toEqual([]);
 
     // --- Pilot: raw API response (AC 1 — "verifica sulla risposta API
     // grezza, non solo sul render") + review F7: `GET /api/v1/bookings`
