@@ -2,6 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
   "regions": ["fra1"],
-  "buildCommand": "node scripts/private-demo-preflight.mjs --email-stage && npm run build",
-  "git": { "deploymentEnabled": false }
+  "buildCommand": "node scripts/private-demo-preflight.mjs --email-stage --github-develop && npm run build",
+  "git": { "deploymentEnabled": { "**": false, "develop": true } }
 }

@@ -7,8 +7,15 @@ export { checkDemoDatabase };
 import { readPdfStationery } from '../src/lib/pdf-stationery.mjs';
 import { privatePreviewOrigin } from '../src/lib/private-demo.mjs';
 
-export function checkPrivatePreview(env, { emailStageOnly = false } = {}) {
+export function checkPrivatePreview(env, { emailStageOnly = false, githubDevelop = false } = {}) {
   const failures = [];
+  // A push to the original branch can also have an associated PR. Its number is not proof of origin.
+  if (githubDevelop && (!emailStageOnly || env.VERCEL_TARGET_ENV !== 'preview' ||
+      env.VERCEL_GIT_PROVIDER !== 'github' || env.VERCEL_GIT_REPO_ID !== '1289172179' ||
+      env.VERCEL_GIT_REPO_OWNER !== 'demforce' || env.VERCEL_GIT_REPO_SLUG !== 'AirManager' ||
+      env.VERCEL_GIT_COMMIT_REF !== 'develop' || !/^[a-f0-9]{40}$/.test(env.VERCEL_GIT_COMMIT_SHA) ||
+      env.VERCEL_GIT_COMMIT_SHA === '0'.repeat(40)))
+    failures.push('Expected a GitHub develop build for the isolated Preview.');
   if (env.VERCEL_ENV !== 'preview' || !env.AIRMANAGER_DEMO_PROJECT_ID || env.VERCEL_PROJECT_ID !== env.AIRMANAGER_DEMO_PROJECT_ID)
     failures.push('Expected the dedicated Vercel Preview project.');
   if (env.AIRMANAGER_DEMO_MAIL_DISABLED !== '1' || ![undefined, '0'].includes(env.AIRMANAGER_EMAIL_TRIAL) || env.TEST_DATABASE_URL)
@@ -41,7 +48,10 @@ export function checkPrivatePreview(env, { emailStageOnly = false } = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const failures = checkPrivatePreview(process.env, { emailStageOnly: process.argv.includes('--email-stage') });
+  const failures = checkPrivatePreview(process.env, {
+    emailStageOnly: process.argv.includes('--email-stage'),
+    githubDevelop: process.argv.includes('--github-develop'),
+  });
   if (failures.length) {
     console.error(failures.join('\n'));
     process.exitCode = 1;

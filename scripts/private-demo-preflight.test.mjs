@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { readResendAccessConfig } from '../src/lib/resend-access.mjs';
 import { demoDatabase, emailStageDatabase, referencesPrivateDatabase } from '../src/lib/private-demo-database.mjs';
@@ -109,5 +111,74 @@ test('stage sender is a fixed no-reply mailbox on the configured single ASCII do
   assert.equal(readResendAccessConfig(stage)?.from, 'AirManager <no-reply@mail.fixture.test>');
   for (const domain of [undefined, '', 'invalid', 'user@fixture.test', 'a.test,b.test', 'Mail.Test', 'mail.test\n', '-bad.test']) {
     assert.equal(readResendAccessConfig({ ...stage, AIRMANAGER_EMAIL_STAGE_SENDER_DOMAIN: domain }), null);
+  }
+});
+
+const gitSource = {
+  VERCEL_TARGET_ENV: 'preview', VERCEL_GIT_PROVIDER: 'github', VERCEL_GIT_REPO_ID: '1289172179',
+  VERCEL_GIT_REPO_OWNER: 'demforce', VERCEL_GIT_REPO_SLUG: 'AirManager',
+  VERCEL_GIT_COMMIT_REF: 'develop', VERCEL_GIT_COMMIT_SHA: 'abc12345'.repeat(5),
+};
+const pausedStage = {
+  ...config, VERCEL: '1', DATABASE_URL: emailDatabase, AIRMANAGER_EMAIL_STAGE_AUTH_SECRET: stageSecret,
+  AIRMANAGER_DEMO_ACCESS_TRANSPORT: '0',
+  AIRMANAGER_PDF_STATIONERY_JSON: JSON.stringify({ name: 'Club', legalName: 'Club', address: 'Test', contact: 'Fixture' }),
+};
+const gitOptions = { emailStageOnly: true, githubDevelop: true };
+
+test('Vercel opts in only develop and validates the Git source before the stage build', () => {
+  const settings = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8'));
+  assert.deepEqual(settings.git.deploymentEnabled, { '**': false, develop: true });
+  assert.equal(settings.ignoreCommand, undefined);
+  assert.equal(settings.buildCommand, 'node scripts/private-demo-preflight.mjs --email-stage --github-develop && npm run build');
+});
+
+test('Git build requires the complete original source and both Preview indicators', () => {
+  const stage = { ...pausedStage, ...gitSource };
+  assert.deepEqual(checkPrivatePreview(stage, gitOptions), []);
+  assert.deepEqual(checkPrivatePreview({ ...stage, VERCEL_GIT_PULL_REQUEST_ID: '42' }, gitOptions), []);
+  assert.deepEqual(checkPrivatePreview({ ...stage, ...productMail }, gitOptions), []);
+  assert.ok(checkPrivatePreview(stage, { githubDevelop: true }).length);
+  for (const key of Object.keys(gitSource)) {
+    assert.ok(checkPrivatePreview({ ...stage, [key]: undefined }, gitOptions).length, key);
+  }
+  for (const override of [
+    { VERCEL_ENV: 'production' }, { VERCEL_TARGET_ENV: 'production' }, { VERCEL_TARGET_ENV: 'custom' },
+    { VERCEL_GIT_PROVIDER: 'gitlab' }, { VERCEL_GIT_REPO_ID: '999' }, { VERCEL_GIT_REPO_SLUG: 'Other' },
+    { VERCEL_GIT_REPO_OWNER: 'fork', VERCEL_GIT_PULL_REQUEST_ID: '42' },
+    { VERCEL_GIT_COMMIT_SHA: 'abc1234' }, { VERCEL_GIT_COMMIT_SHA: '0'.repeat(40) },
+    ...['main', 'dev', 'topic/develop', 'refs/pull/42/head'].map(VERCEL_GIT_COMMIT_REF => ({ VERCEL_GIT_COMMIT_REF })),
+  ]) {
+    assert.ok(checkPrivatePreview({ ...stage, ...override }, gitOptions).length, Object.keys(override)[0]);
+  }
+});
+
+test('successive Git Previews derive separate immutable origins and reject stale or branch pins', () => {
+  const first = {
+    ...pausedStage, ...productMail, ...gitSource,
+    AIRMANAGER_DEMO_PREVIEW_HOST: undefined, APP_URL: undefined, AUTH_URL: undefined,
+    VERCEL_URL: 'demo-first-team.vercel.app', VERCEL_BRANCH_URL: 'demo-git-develop-team.vercel.app',
+  };
+  const next = { ...first, VERCEL_URL: 'demo-second-team.vercel.app', VERCEL_GIT_COMMIT_SHA: 'b'.repeat(40) };
+  for (const env of [first, next]) {
+    assert.deepEqual(checkPrivatePreview(env, gitOptions), []);
+    assert.equal(readResendAccessConfig(env)?.origin, 'https://' + env.VERCEL_URL);
+  }
+  for (const host of [first.VERCEL_URL, next.VERCEL_BRANCH_URL, next.VERCEL_PROJECT_PRODUCTION_URL]) {
+    assert.ok(checkPrivatePreview({ ...next, AIRMANAGER_DEMO_PREVIEW_HOST: host }, gitOptions).length);
+    assert.ok(checkPrivatePreview({ ...next, APP_URL: 'https://' + host }, gitOptions).length);
+  }
+});
+
+test('CLI rejects missing or incorrect Git metadata without leaking it, keeping the manual preflight separate', () => {
+  const run = (env, ...args) => spawnSync(process.execPath, ['scripts/private-demo-preflight.mjs', '--email-stage', ...args],
+    { cwd: new URL('../', import.meta.url), env, encoding: 'utf8' });
+  assert.equal(run(pausedStage).status, 0);
+  assert.equal(run({ ...pausedStage, ...gitSource }, '--github-develop').status, 0);
+  for (const source of [{}, { ...gitSource, VERCEL_GIT_REPO_OWNER: 'private-fixture' }]) {
+    const result = run({ ...pausedStage, ...source }, '--github-develop');
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.doesNotMatch(result.stderr, /fixture|postgresql:|password=|token=/i);
   }
 });
